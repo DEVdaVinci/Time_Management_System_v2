@@ -1,0 +1,37 @@
+import 'package:flutter/services.dart';
+
+/// The Android adapter for local speech and time cues.
+class DeviceServices {
+  const DeviceServices();
+
+  static const _channel = MethodChannel('tms/device');
+
+  Future<Map<String, bool>> capabilities() async {
+    final result = await _channel.invokeMapMethod<String, bool>('capabilities');
+    return result ?? {};
+  }
+
+  Future<void> requestMicrophone() => _channel.invokeMethod('requestMic');
+  Future<void> requestNotifications() =>
+      _channel.invokeMethod('requestNotifications');
+  Future<void> requestExactAlarms() => _channel.invokeMethod('requestExact');
+
+  Future<bool> scheduleCue(int id, DateTime time, String message) async {
+    return await _channel.invokeMethod<bool>('schedule', {
+          'id': id,
+          'at': time.millisecondsSinceEpoch,
+          'message': message,
+        }) ??
+        false;
+  }
+
+  Future<void> cancelCue(int id) => _channel.invokeMethod('cancel', {'id': id});
+
+  Future<List<int>> pendingCueIds() async =>
+      await _channel.invokeListMethod<int>('pendingCueIds') ?? [];
+
+  Future<String?> listen() => _channel.invokeMethod<String>('listen');
+  Future<void> stopListening() => _channel.invokeMethod('stopListening');
+  Future<void> speak(String text) =>
+      _channel.invokeMethod('speak', {'text': text});
+}
