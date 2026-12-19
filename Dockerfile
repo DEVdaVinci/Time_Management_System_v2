@@ -1,0 +1,47 @@
+# Flutter's standard Linux SDK archive is x64, so this builder targets linux/amd64.
+FROM ubuntu:24.04@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+
+ARG FLUTTER_VERSION=3.50.3
+ARG FLUTTER_SHA256=2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce
+ARG ANDROID_TOOLS=15859902
+ARG ANDROID_TOOLS_SHA256=4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash ca-certificates curl file git unzip xz-utils zip \
+    openjdk-17-jdk-headless libglu1-mesa libgtk-3-0t64 \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV ANDROID_HOME=/opt/android-sdk
+ENV ANDROID_SDK_ROOT=/opt/android-sdk
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+ENV FLUTTER_ROOT=/opt/flutter
+ENV PATH=/opt/flutter/bin:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:$PATH
+
+RUN curl --fail --location --retry 3 \
+      "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz" -o /tmp/flutter.tar.xz \
+    && echo "${FLUTTER_SHA256}  /tmp/flutter.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/flutter.tar.xz -C /opt \
+    && rm /tmp/flutter.tar.xz
+
+RUN mkdir -p "$ANDROID_HOME/cmdline-tools" \
+    && curl --fail --location --retry 3 \
+      "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_TOOLS}_latest.zip" -o /tmp/android-tools.zip \
+    && echo "${ANDROID_TOOLS_SHA256}  /tmp/android-tools.zip" | sha256sum -c - \
+    && unzip -q /tmp/android-tools.zip -d /tmp/android-tools \
+    && mv /tmp/android-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest" \
+    && rm -r /tmp/android-tools /tmp/android-tools.zip \
+    && yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null \
+    && sdkmanager --sdk_root="$ANDROID_HOME" \
+      "platform-tools" "platforms;android-35" "platforms;android-37" \
+      "build-tools;35.0.0" "build-tools;36.0.0" "ndk;28.2.13676358"
+
+RUN git config --global --add safe.directory "$FLUTTER_ROOT" \
+    && flutter config --no-analytics \
+    && flutter precache --android \
+    && flutter --version
+
+WORKDIR /workspace
+COPY scripts/verify-android.sh /usr/local/bin/verify-android
+RUN chmod +x /usr/local/bin/verify-android
+CMD ["verify-android"]

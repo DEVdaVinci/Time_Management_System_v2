@@ -1,0 +1,14 @@
+.git
+.dart_tool
+build
+**/.gradle
+**/local.properties
+**/key.properties
+**/*.jks
+**/*.keystore
+**/*.p12
+**/.env*
+**/*.sqlite*
+**/*.db
+artifacts
+Design
