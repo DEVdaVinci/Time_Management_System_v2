@@ -1,0 +1,914 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../domain/pilot_store.dart';
+
+/// The daily-use shell. Every screen reads the same persisted store.
+class PilotHome extends StatefulWidget {
+  const PilotHome({super.key, required this.store, this.onVoice});
+
+  final PilotStore store;
+  final VoidCallback? onVoice;
+
+  @override
+  State<PilotHome> createState() => _PilotHomeState();
+}
+
+class _PilotHomeState extends State<PilotHome> {
+  int _index = 0;
+  int _refreshGeneration = 0;
+  bool _loading = true;
+  String? _error;
+  String _search = '';
+  bool _showCompleted = false;
+  bool _inbox = false;
+  DateTime _calendarDate = DateTime.now();
+  int _calendarMode = 0;
+  DateTime _logDate = DateTime.now();
+  List<PilotTask> _tasks = [];
+  List<PilotCapture> _captures = [];
+  List<PilotBlock> _blocks = [];
+  List<PilotLog> _logs = [];
+  List<PilotSession> _sessions = [];
+  List<PilotCheckIn> _checkIns = [];
+  List<PilotReminder> _reminders = [];
+  StreamSubscription<void>? _subscription;
+  Timer? _clock;
+
+  PilotStore get _store => widget.store;
+
+  @override
+  void initState() {
+    super.initState();
+    _subscription = _store.changes.listen((_) => _refresh());
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _currentSession != null) setState(() {});
+    });
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    _clock?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final request = ++_refreshGeneration;
+    try {
+      final tasks = await _store.tasks();
+      final captures = await _store.captures();
+      final blocks = await _store.blocks();
+      final logs = await _store.logs();
+      final sessions = await _store.sessions();
+      final checkIns = await _store.checkIns();
+      final reminders = await _store.reminders();
+      if (!mounted || request != _refreshGeneration) return;
+      setState(() {
+        _tasks = tasks;
+        _captures = captures;
+        _blocks = blocks;
+        _logs = logs;
+        _sessions = sessions;
+        _checkIns = checkIns;
+        _reminders = reminders;
+        _loading = false;
+        _error = null;
+      });
+    } catch (error) {
+      if (!mounted || request != _refreshGeneration) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not load local data. Please retry.';
+      });
+    }
+  }
+
+  Future<void> _perform(Future<void> Function() action) async {
+    try {
+      await action();
+      await _refresh();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save: $error')),
+        );
+      }
+    }
+  }
+
+  PilotTask? _task(String? id) {
+    for (final task in _tasks) {
+      if (task.id == id) return task;
+    }
+    return null;
+  }
+
+  PilotSession? get _currentSession {
+    for (final session in _sessions.reversed) {
+      if (session.endedAt == null) return session;
+    }
+    return null;
+  }
+
+  String _title(String? id) => _task(id)?.title ?? 'Unspecified activity';
+  List<PilotTask> get _availableTasks =>
+      _tasks.where((task) => !task.archived && !task.completed).toList();
+
+  static DateTime _day(DateTime value) =>
+      DateTime(value.year, value.month, value.day);
+  static DateTime _nextDay(DateTime value) =>
+      DateTime(value.year, value.month, value.day + 1);
+  static bool _overlaps(DateTime start, DateTime end, DateTime day) =>
+      start.isBefore(_nextDay(day)) && end.isAfter(_day(day));
+
+  String _time(DateTime value) =>
+      MaterialLocalizations.of(context).formatTimeOfDay(
+        TimeOfDay.fromDateTime(value.toLocal()),
+      );
+  String _date(DateTime value) =>
+      MaterialLocalizations.of(context).formatMediumDate(value.toLocal());
+  String _range(DateTime start, DateTime end) =>
+      '${_time(start)} – ${_time(end)}';
+
+  @override
+  Widget build(BuildContext context) {
+    const titles = ['Today', 'Tasks', 'Calendar', 'Activity log'];
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(titles[_index]),
+        actions: [
+          IconButton(
+            tooltip: 'Voice',
+            onPressed: widget.onVoice ?? () => _showSettings(),
+            icon: const Icon(Icons.mic_none_rounded),
+          ),
+          IconButton(
+            tooltip: 'Settings',
+            onPressed: _showSettings,
+            icon: const Icon(Icons.settings_outlined),
+          ),
+          const SizedBox(width: 6),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(
+                  child:
+                      FilledButton(onPressed: _refresh, child: Text(_error!)))
+              : IndexedStack(index: _index, children: [
+                  _today(),
+                  _taskPage(),
+                  _calendar(),
+                  _logPage(),
+                ]),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: (index) => setState(() => _index = index),
+        destinations: const [
+          NavigationDestination(
+              icon: Icon(Icons.today_outlined), label: 'Today'),
+          NavigationDestination(
+              icon: Icon(Icons.checklist_rounded), label: 'Tasks'),
+          NavigationDestination(
+              icon: Icon(Icons.calendar_month_outlined), label: 'Calendar'),
+          NavigationDestination(
+              icon: Icon(Icons.history_rounded), label: 'Log'),
+        ],
+      ),
+    );
+  }
+
+  Widget _page(String key, List<Widget> children) {
+    return SafeArea(
+      top: false,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
+            key: PageStorageKey(key),
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+            children: children,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _heading(String label, {Widget? action}) => Padding(
+        padding: const EdgeInsets.only(top: 20, bottom: 10),
+        child: Row(
+          children: [
+            Expanded(
+                child:
+                    Text(label, style: Theme.of(context).textTheme.titleLarge)),
+            if (action != null) action,
+          ],
+        ),
+      );
+
+  Widget _empty(String message) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Text(message, style: Theme.of(context).textTheme.bodyMedium),
+      );
+
+  Widget _today() {
+    final now = DateTime.now();
+    final session = _currentSession;
+    final current = _blocks
+        .where((block) => !now.isBefore(block.start) && now.isBefore(block.end))
+        .toList();
+    final upcoming = _blocks
+        .where((block) =>
+            block.start.isAfter(now) && _overlaps(block.start, block.end, now))
+        .toList()
+      ..sort((a, b) => a.start.compareTo(b.start));
+    final scheme = Theme.of(context).colorScheme;
+    return _page('today', [
+      Text(_date(now), style: Theme.of(context).textTheme.titleMedium),
+      const SizedBox(height: 12),
+      Card(
+        color: scheme.primaryContainer,
+        elevation: 0,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                  session == null
+                      ? 'READY TO FOCUS'
+                      : session.mode == 'break'
+                          ? 'ON A BREAK'
+                          : 'IN PROGRESS',
+                  style: TextStyle(
+                      color: scheme.onPrimaryContainer,
+                      letterSpacing: 1.2,
+                      fontWeight: FontWeight.w600)),
+              const SizedBox(height: 10),
+              Text(
+                  session != null
+                      ? _title(session.taskId)
+                      : current.isNotEmpty
+                          ? _title(current.first.taskId)
+                          : 'What matters today?',
+                  style: Theme.of(context)
+                      .textTheme
+                      .headlineSmall
+                      ?.copyWith(color: scheme.onPrimaryContainer)),
+              if (session?.plannedEnd != null)
+                Text(_remaining(session!.plannedEnd!, now),
+                    style: Theme.of(context).textTheme.headlineMedium),
+              if (session != null)
+                Text('Started at ${_time(session.startedAt)}'),
+              if (session == null &&
+                  current.isNotEmpty &&
+                  (_task(current.first.taskId)?.purpose.isNotEmpty ?? false))
+                Text(_task(current.first.taskId)!.purpose),
+              const SizedBox(height: 16),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                if (session == null)
+                  FilledButton.icon(
+                      onPressed: _startWork,
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('Start work')),
+                if (session?.mode == 'active')
+                  FilledButton.icon(
+                      onPressed: _startBreak,
+                      icon: const Icon(Icons.coffee_outlined),
+                      label: const Text('Break')),
+                if (session?.mode == 'break')
+                  FilledButton.icon(
+                      onPressed: _resume,
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('Resume work')),
+                if (session != null)
+                  OutlinedButton(
+                      onPressed: _stopWork, child: const Text('Stop')),
+                OutlinedButton.icon(
+                    onPressed: _editLog,
+                    icon: const Icon(Icons.edit_note),
+                    label: const Text('Log time')),
+              ]),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: 14),
+      Wrap(spacing: 10, runSpacing: 10, children: [
+        OutlinedButton.icon(
+            onPressed: _editTask,
+            icon: const Icon(Icons.add_task),
+            label: const Text('New task')),
+        OutlinedButton.icon(
+            onPressed: _capture,
+            icon: const Icon(Icons.bookmark_add_outlined),
+            label: const Text('Save for later')),
+        OutlinedButton.icon(
+            onPressed: _checkIn,
+            icon: const Icon(Icons.fact_check_outlined),
+            label: const Text('Check in')),
+      ]),
+      _heading('Scheduled now'),
+      if (current.isEmpty) _empty('Nothing scheduled at this time.'),
+      ...current.map(_blockTile),
+      _heading('Up next'),
+      if (upcoming.isEmpty)
+        _empty('Your schedule is open for the rest of today.'),
+      ...upcoming.map(_blockTile),
+      _heading('Plan your day',
+          action: TextButton(
+              onPressed: () => setState(() => _index = 2),
+              child: const Text('Calendar'))),
+      OutlinedButton.icon(
+          onPressed: _editBlock,
+          icon: const Icon(Icons.event_available),
+          label: const Text('Schedule a task')),
+    ]);
+  }
+
+  String _remaining(DateTime end, DateTime now) {
+    final seconds = end.difference(now).inSeconds;
+    if (seconds <= 0) return 'Break ended';
+    return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')} remaining';
+  }
+
+  Future<String?> _chooseTask(String title) => showDialog<String>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: Text(title),
+          children: [
+            if (_availableTasks.isEmpty)
+              const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Text('Create an active task first.')),
+            ..._availableTasks.map((task) => SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, task.id),
+                child: Text(task.title))),
+          ],
+        ),
+      );
+
+  Future<void> _startWork() async {
+    final id = await _chooseTask('What are you working on?');
+    if (id == null || !mounted) return;
+    await _perform(() => _store.startSession(
+        PilotSession(id: newId(), taskId: id, startedAt: DateTime.now())));
+  }
+
+  Future<void> _startBreak() async {
+    final session = _currentSession;
+    final duration = await showDialog<int>(
+        context: context,
+        builder: (context) =>
+            SimpleDialog(title: const Text('Take a break'), children: [
+              for (final minutes in [5, 10, 15, 30])
+                SimpleDialogOption(
+                    onPressed: () => Navigator.pop(context, minutes),
+                    child: Text('$minutes minutes')),
+            ]));
+    if (duration == null || !mounted) return;
+    final now = DateTime.now();
+    await _perform(() => _store.startSession(PilotSession(
+        id: newId(),
+        taskId: session?.taskId,
+        startedAt: now,
+        mode: 'break',
+        plannedEnd: now.add(Duration(minutes: duration)))));
+  }
+
+  Future<void> _resume() async {
+    final id = _currentSession?.resumeTaskId ?? _currentSession?.taskId;
+    if (id == null) return _startWork();
+    await _perform(() => _store.startSession(
+        PilotSession(id: newId(), taskId: id, startedAt: DateTime.now())));
+  }
+
+  Future<void> _stopWork() async {
+    final session = _currentSession;
+    if (session == null) return;
+    final stop = DateTime.now();
+    final draft = PilotLog(
+        id: newId(),
+        taskId: session.taskId,
+        title: session.mode == 'break' ? 'Break' : _title(session.taskId),
+        start: session.startedAt,
+        end: stop,
+        context: session.mode);
+    await _perform(() => _store.stopSession(stop));
+    if (mounted) await _editLog(log: draft);
+  }
+
+  Widget _taskPage() {
+    final tasks = _tasks
+        .where((task) =>
+            !task.archived &&
+            (_showCompleted || !task.completed) &&
+            task.title.toLowerCase().contains(_search.toLowerCase()))
+        .toList();
+    tasks.sort((a, b) => a.completed != b.completed
+        ? (a.completed ? 1 : -1)
+        : (a.dueAt ?? DateTime(9999)).compareTo(b.dueAt ?? DateTime(9999)));
+    final inbox = _captures
+        .where((capture) => !capture.dismissed && capture.taskId == null)
+        .toList();
+    return _page('tasks', [
+      SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment(value: false, label: Text('To-do')),
+          ButtonSegment(value: true, label: Text('Inbox'))
+        ],
+        selected: {_inbox},
+        onSelectionChanged: (value) => setState(() => _inbox = value.first),
+      ),
+      const SizedBox(height: 16),
+      if (_inbox) ...[
+        FilledButton.icon(
+            onPressed: _capture,
+            icon: const Icon(Icons.add),
+            label: const Text('Save idea')),
+        if (inbox.isEmpty) _empty('Your inbox is clear.'),
+        ...inbox.map((capture) => Card(
+                child: ListTile(
+              title: Text(capture.title),
+              subtitle: Text(_date(capture.createdAt)),
+              trailing: PopupMenuButton<String>(
+                onSelected: (choice) {
+                  if (choice == 'convert') _editTask(capture: capture);
+                  if (choice == 'dismiss')
+                    _perform(() => _store.saveCapture(PilotCapture(
+                        id: capture.id,
+                        title: capture.title,
+                        createdAt: capture.createdAt,
+                        dismissed: true)));
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'convert', child: Text('Create task')),
+                  PopupMenuItem(value: 'dismiss', child: Text('Dismiss')),
+                ],
+              ),
+            ))),
+      ] else ...[
+        TextField(
+            onChanged: (value) => setState(() => _search = value),
+            decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                hintText: 'Search tasks',
+                border: OutlineInputBorder())),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+              child: FilledButton.icon(
+                  onPressed: _editTask,
+                  icon: const Icon(Icons.add),
+                  label: const Text('New task'))),
+          const SizedBox(width: 8),
+          FilterChip(
+              label: const Text('Completed'),
+              selected: _showCompleted,
+              onSelected: (value) => setState(() => _showCompleted = value)),
+        ]),
+        if (tasks.isEmpty) _empty('No matching tasks.'),
+        ...tasks.map(_taskTile),
+      ],
+    ]);
+  }
+
+  Widget _taskTile(PilotTask task) => Card(
+        child: ListTile(
+          leading: Checkbox(
+              value: task.completed,
+              onChanged: (value) => _perform(() =>
+                  _store.saveTask(_copyTask(task, completed: value ?? false)))),
+          title: Text(task.title),
+          subtitle: task.dueAt != null
+              ? Text('Due ${_date(task.dueAt!)}')
+              : task.purpose.isNotEmpty
+                  ? Text(task.purpose)
+                  : null,
+          onTap: () => _editTask(task: task),
+          trailing: PopupMenuButton<String>(
+            onSelected: (option) {
+              if (option == 'schedule') _editBlock(taskId: task.id);
+              if (option == 'log') _editLog(taskId: task.id);
+              if (option == 'archive')
+                _perform(
+                    () => _store.saveTask(_copyTask(task, archived: true)));
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'schedule', child: Text('Schedule')),
+              PopupMenuItem(value: 'log', child: Text('Log time')),
+              PopupMenuItem(value: 'archive', child: Text('Archive')),
+            ],
+          ),
+        ),
+      );
+
+  PilotTask _copyTask(PilotTask task, {bool? completed, bool? archived}) =>
+      PilotTask(
+          id: task.id,
+          title: task.title,
+          description: task.description,
+          purpose: task.purpose,
+          priority: task.priority,
+          dueAt: task.dueAt,
+          completed: completed ?? task.completed,
+          archived: archived ?? task.archived,
+          category: task.category,
+          tags: task.tags,
+          steps: task.steps,
+          actionCompletion: task.actionCompletion);
+
+  Future<void> _editTask({PilotTask? task, PilotCapture? capture}) async {
+    final fields = await _editFields(
+        task == null ? 'New task' : 'Edit task',
+        {
+          'Title': task?.title ?? capture?.title ?? '',
+          if (task == null) 'Action to perform': capture?.title ?? '',
+          'Description': task?.description ?? '',
+          'Purpose': task?.purpose ?? '',
+          'Category': task?.category ?? '',
+        },
+        requiredField: 'Title');
+    if (fields == null || !mounted) return;
+    if (task == null && (fields['Action to perform']?.isEmpty ?? true)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Specify a concrete action for the task.')));
+      return;
+    }
+    final id = task?.id ?? newId();
+    await _perform(() async {
+      final next = PilotTask(
+          id: id,
+          title: fields['Title']!,
+          description: fields['Description']!,
+          purpose: fields['Purpose']!,
+          category: fields['Category']!,
+          priority: task?.priority ?? 0,
+          dueAt: task?.dueAt,
+          completed: task?.completed ?? false,
+          archived: task?.archived ?? false,
+          tags: task?.tags ?? [],
+          actionCompletion: task?.actionCompletion ?? false,
+          steps: task?.steps ??
+              [PilotStep(id: newId(), title: fields['Action to perform']!)]);
+      if (capture == null) {
+        await _store.saveTask(next);
+      } else {
+        await _store.convertCapture(capture.id, next);
+      }
+    });
+  }
+
+  Future<void> _capture() async {
+    final fields = await _editFields('Save for later', {'Idea': ''},
+        requiredField: 'Idea');
+    if (fields == null || !mounted) return;
+    await _perform(() => _store.saveCapture(PilotCapture(
+        id: newId(), title: fields['Idea']!, createdAt: DateTime.now())));
+  }
+
+  Future<Map<String, String>?> _editFields(
+      String title, Map<String, String> fields,
+      {String? requiredField}) async {
+    final values = Map<String, String>.from(fields);
+    return showDialog<Map<String, String>>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+            builder: (context, localSetState) => AlertDialog(
+                  title: Text(title),
+                  content: SingleChildScrollView(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    for (final entry in fields.entries)
+                      Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: TextFormField(
+                            initialValue: entry.value,
+                            decoration: InputDecoration(labelText: entry.key),
+                            autofocus: entry.key == fields.keys.first,
+                            onChanged: (value) => localSetState(
+                                () => values[entry.key] = value.trim()),
+                          )),
+                  ])),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Cancel')),
+                    FilledButton(
+                        onPressed: requiredField != null &&
+                                (values[requiredField]?.trim().isEmpty ?? true)
+                            ? null
+                            : () => Navigator.pop(context, values),
+                        child: const Text('Save')),
+                  ],
+                )));
+  }
+
+  Widget _calendar() {
+    final date = _calendarDate;
+    final start = _calendarMode == 1
+        ? DateTime(date.year, date.month, date.day - (date.weekday - 1))
+        : _calendarMode == 2
+            ? DateTime(date.year, date.month)
+            : _day(date);
+    final count = _calendarMode == 1
+        ? 7
+        : _calendarMode == 2
+            ? DateTime(date.year, date.month + 1, 0).day
+            : 1;
+    return _page('calendar', [
+      SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 0, label: Text('Day')),
+            ButtonSegment(value: 1, label: Text('Week')),
+            ButtonSegment(value: 2, label: Text('Month')),
+          ],
+          selected: {
+            _calendarMode
+          },
+          onSelectionChanged: (value) =>
+              setState(() => _calendarMode = value.first)),
+      const SizedBox(height: 12),
+      _dateBar(
+          date,
+          (direction) => setState(() {
+                _calendarDate = _calendarMode == 2
+                    ? DateTime(date.year, date.month + direction)
+                    : DateTime(date.year, date.month,
+                        date.day + direction * (_calendarMode == 1 ? 7 : 1));
+              }),
+          () => setState(() => _calendarDate = DateTime.now())),
+      FilledButton.icon(
+          onPressed: _editBlock,
+          icon: const Icon(Icons.add),
+          label: const Text('Add time block')),
+      for (var index = 0; index < count; index++) ...[
+        _heading(_date(DateTime(start.year, start.month, start.day + index))),
+        ..._blocksFor(DateTime(start.year, start.month, start.day + index))
+            .map(_blockTile),
+        if (_blocksFor(DateTime(start.year, start.month, start.day + index))
+            .isEmpty)
+          _empty('No scheduled work'),
+      ],
+    ]);
+  }
+
+  List<PilotBlock> _blocksFor(DateTime date) =>
+      _blocks.where((block) => _overlaps(block.start, block.end, date)).toList()
+        ..sort((a, b) => a.start.compareTo(b.start));
+
+  Widget _dateBar(
+          DateTime date, ValueChanged<int> change, VoidCallback today) =>
+      Row(children: [
+        IconButton(
+            onPressed: () => change(-1),
+            tooltip: 'Previous',
+            icon: const Icon(Icons.chevron_left)),
+        Expanded(
+            child: Text(_date(date),
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleMedium)),
+        IconButton(
+            onPressed: () => change(1),
+            tooltip: 'Next',
+            icon: const Icon(Icons.chevron_right)),
+        TextButton(onPressed: today, child: const Text('Today')),
+      ]);
+
+  Widget _blockTile(PilotBlock block) => Card(
+          child: ListTile(
+        leading: const Icon(Icons.schedule),
+        title: Text(_title(block.taskId)),
+        subtitle: Text(_range(block.start, block.end)),
+        onTap: () => _editBlock(block: block),
+      ));
+
+  Future<DateTime?> _pickDateTime(DateTime initial) async {
+    final day = await showDatePicker(
+        context: context,
+        initialDate: initial,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(2100));
+    if (day == null || !mounted) return null;
+    final time = await showTimePicker(
+        context: context, initialTime: TimeOfDay.fromDateTime(initial));
+    if (time == null) return null;
+    return DateTime(day.year, day.month, day.day, time.hour, time.minute);
+  }
+
+  Future<void> _editBlock({String? taskId, PilotBlock? block}) async {
+    final id =
+        block?.taskId ?? taskId ?? await _chooseTask('Schedule which task?');
+    if (id == null || !mounted) return;
+    final date = await _pickDateTime(block?.start ?? _calendarDate);
+    if (date == null || !mounted) return;
+    final end =
+        await _pickDateTime(block?.end ?? date.add(const Duration(hours: 1)));
+    if (end == null || !mounted) return;
+    if (!end.isAfter(date)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('End must follow start.')));
+      return;
+    }
+    await _perform(() => _store.saveBlock(PilotBlock(
+        id: block?.id ?? newId(), taskId: id, start: date, end: end)));
+  }
+
+  Widget _logPage() {
+    final logs = _logs
+        .where((log) => _overlaps(log.start, log.end, _logDate))
+        .toList()
+      ..sort((a, b) => a.start.compareTo(b.start));
+    final start = _day(_logDate);
+    final end = _nextDay(_logDate);
+    DateTime clippedStart(PilotLog log) =>
+        log.start.isBefore(start) ? start : log.start;
+    DateTime clippedEnd(PilotLog log) => log.end.isAfter(end) ? end : log.end;
+    final total = logs.fold<int>(
+        0,
+        (sum, log) =>
+            sum + clippedEnd(log).difference(clippedStart(log)).inMinutes);
+    var elapsed = 0;
+    var coveredUntil = start;
+    for (final log in logs) {
+      final from = clippedStart(log).isAfter(coveredUntil)
+          ? clippedStart(log)
+          : coveredUntil;
+      final to = clippedEnd(log);
+      if (to.isAfter(from)) {
+        elapsed += to.difference(from).inMinutes;
+        coveredUntil = to;
+      }
+    }
+    return _page('log', [
+      _dateBar(
+          _logDate,
+          (direction) => setState(() => _logDate = DateTime(
+              _logDate.year, _logDate.month, _logDate.day + direction)),
+          () => setState(() => _logDate = DateTime.now())),
+      Card(
+          child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Recorded activity',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  Text('$elapsed min',
+                      style: Theme.of(context).textTheme.headlineMedium),
+                  Text('$total activity-minutes, including overlaps')
+                ],
+              ))),
+      FilledButton.icon(
+          onPressed: _editLog,
+          icon: const Icon(Icons.add),
+          label: const Text('Add log entry')),
+      _heading('Entries'),
+      if (logs.isEmpty) _empty('Nothing recorded for this day.'),
+      ...logs.map((log) => Card(
+              child: ListTile(
+            title: Text(log.title),
+            subtitle: Text(_range(log.start, log.end)),
+            onTap: () => _editLog(log: log),
+            trailing: const Icon(Icons.chevron_right),
+          ))),
+      _heading('Check-ins',
+          action:
+              TextButton(onPressed: _checkIn, child: const Text('Check in'))),
+      ..._checkIns
+          .where((checkIn) => _day(checkIn.createdAt) == _day(_logDate))
+          .map((checkIn) => ListTile(
+              title: Text(
+                  checkIn.activity.isEmpty ? 'Check-in' : checkIn.activity),
+              subtitle:
+                  Text('${_time(checkIn.createdAt)} · Next: ${checkIn.next}'))),
+    ]);
+  }
+
+  Future<void> _editLog({String? taskId, PilotLog? log}) async {
+    final id = log?.taskId ?? taskId;
+    final fields = await _editFields(
+        'Record actual activity',
+        {
+          'Activity': log?.title ?? (id == null ? '' : _title(id)),
+          'Notes': log?.notes ?? '',
+        },
+        requiredField: 'Activity');
+    if (fields == null || !mounted) return;
+    final start = await _pickDateTime(
+        log?.start ?? DateTime.now().subtract(const Duration(minutes: 15)));
+    if (start == null || !mounted) return;
+    final end = await _pickDateTime(log?.end ?? DateTime.now());
+    if (end == null || !mounted) return;
+    if (!end.isAfter(start)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('End must follow start.')));
+      return;
+    }
+    await _perform(() => _store.saveLog(PilotLog(
+        id: log?.id ?? newId(),
+        taskId: id,
+        title: fields['Activity']!,
+        notes: fields['Notes']!,
+        start: start,
+        end: end,
+        context: log?.context ?? _currentSession?.mode ?? 'active')));
+  }
+
+  Future<void> _checkIn() async {
+    final fields = await _editFields('Check in', {
+      'What have you done?': '',
+      'What will you do next?': '',
+      'Physical energy (0–10)': '',
+      'Mental energy (0–10)': '',
+      'Stress (0–10)': '',
+      'Notes or reason for changing plans': '',
+    });
+    if (fields == null || !mounted) return;
+    int? energy(String key) => int.tryParse(fields[key]!);
+    for (final key in [
+      'Physical energy (0–10)',
+      'Mental energy (0–10)',
+      'Stress (0–10)'
+    ]) {
+      if (fields[key]!.isNotEmpty &&
+          (energy(key) == null || energy(key)! < 0 || energy(key)! > 10)) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Energy and stress must be between 0 and 10.')));
+        return;
+      }
+    }
+    await _perform(() => _store.saveCheckIn(PilotCheckIn(
+        id: newId(),
+        createdAt: DateTime.now(),
+        activity: fields['What have you done?']!,
+        next: fields['What will you do next?']!,
+        physicalEnergy: energy('Physical energy (0–10)'),
+        mentalEnergy: energy('Mental energy (0–10)'),
+        stress: energy('Stress (0–10)'),
+        notes: fields['Notes or reason for changing plans']!)));
+  }
+
+  void _showSettings() {
+    Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (context) => Scaffold(
+              appBar: AppBar(title: const Text('Settings')),
+              body: ListView(padding: const EdgeInsets.all(20), children: [
+                Text('Device features',
+                    style: Theme.of(context).textTheme.titleLarge),
+                ListTile(
+                    leading: const Icon(Icons.mic_none),
+                    title: const Text('Voice interaction'),
+                    subtitle: Text(widget.onVoice == null
+                        ? 'Voice is not available in this build.'
+                        : 'Open voice controls from Today.')),
+                Text('Reminders',
+                    style: Theme.of(context).textTheme.titleLarge),
+                ListTile(
+                    leading: const Icon(Icons.add_alarm),
+                    title: const Text('New reminder'),
+                    onTap: () {
+                      Navigator.pop(context);
+                      _editReminder();
+                    }),
+                for (final reminder in _reminders)
+                  ListTile(
+                      title: Text(reminder.title),
+                      subtitle: Text(_date(reminder.dueAt))),
+                const Text(
+                    'Reminder delivery depends on the device notification and alarm permissions.'),
+              ])),
+        ));
+  }
+
+  Future<void> _editReminder() async {
+    final fields = await _editFields(
+        'New reminder',
+        {
+          'Message': '',
+          'Repeat interval in minutes (optional)': '',
+        },
+        requiredField: 'Message');
+    if (fields == null || !mounted) return;
+    final intervalText = fields['Repeat interval in minutes (optional)']!;
+    final interval = int.tryParse(intervalText);
+    if (intervalText.isNotEmpty && (interval == null || interval <= 0)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Repeat interval must be a positive number.')));
+      return;
+    }
+    final due =
+        await _pickDateTime(DateTime.now().add(const Duration(minutes: 5)));
+    if (due == null || !mounted) return;
+    await _perform(() => _store.saveReminder(PilotReminder(
+        id: newId(),
+        title: fields['Message']!,
+        dueAt: due,
+        intervalMinutes: interval)));
+  }
+}
