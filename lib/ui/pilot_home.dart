@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../domain/pilot_store.dart';
+import 'calendar_grid.dart';
 
 /// The daily-use shell. Every screen reads the same persisted store.
 class PilotHome extends StatefulWidget {
@@ -22,9 +23,15 @@ class _PilotHomeState extends State<PilotHome> {
   String? _error;
   String _search = '';
   bool _showCompleted = false;
+  String? _categoryFilter;
+  String? _tagFilter;
+  int? _priorityFilter;
+  String _dueFilter = 'Any deadline';
+  String _taskSort = 'Deadline';
   bool _inbox = false;
   DateTime _calendarDate = DateTime.now();
   int _calendarMode = 0;
+  bool _calendarAgenda = false;
   DateTime _logDate = DateTime.now();
   List<PilotTask> _tasks = [];
   List<PilotCapture> _captures = [];
@@ -114,8 +121,9 @@ class _PilotHomeState extends State<PilotHome> {
   }
 
   String _title(String? id) => _task(id)?.title ?? 'Unspecified activity';
-  List<PilotTask> get _availableTasks =>
-      _tasks.where((task) => !task.archived && !task.completed).toList();
+  List<PilotTask> get _availableTasks => _tasks
+      .where((task) => !task.archived && !task.effectiveCompleted)
+      .toList();
 
   static DateTime _day(DateTime value) =>
       DateTime(value.year, value.month, value.day);
@@ -403,15 +411,38 @@ class _PilotHomeState extends State<PilotHome> {
   }
 
   Widget _taskPage() {
+    final today = _day(DateTime.now());
+    bool dueMatches(PilotTask task) {
+      final due = task.dueAt;
+      if (_dueFilter == 'No deadline') return due == null;
+      if (_dueFilter == 'Overdue')
+        return due != null && due.isBefore(DateTime.now());
+      if (_dueFilter == 'Next 7 days') {
+        return due != null &&
+            !due.isBefore(today) &&
+            due.isBefore(DateTime(today.year, today.month, today.day + 7));
+      }
+      return true;
+    }
+
     final tasks = _tasks
         .where((task) =>
             !task.archived &&
-            (_showCompleted || !task.completed) &&
+            (_showCompleted || !task.effectiveCompleted) &&
+            (_categoryFilter == null || task.category == _categoryFilter) &&
+            (_tagFilter == null || task.tags.contains(_tagFilter)) &&
+            (_priorityFilter == null || task.priority == _priorityFilter) &&
+            dueMatches(task) &&
             task.title.toLowerCase().contains(_search.toLowerCase()))
         .toList();
-    tasks.sort((a, b) => a.completed != b.completed
-        ? (a.completed ? 1 : -1)
-        : (a.dueAt ?? DateTime(9999)).compareTo(b.dueAt ?? DateTime(9999)));
+    tasks.sort((a, b) {
+      if (a.effectiveCompleted != b.effectiveCompleted)
+        return a.effectiveCompleted ? 1 : -1;
+      if (_taskSort == 'Title')
+        return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      if (_taskSort == 'Priority') return b.priority.compareTo(a.priority);
+      return (a.dueAt ?? DateTime(9999)).compareTo(b.dueAt ?? DateTime(9999));
+    });
     final inbox = _captures
         .where((capture) => !capture.dismissed && capture.taskId == null)
         .toList();
@@ -471,18 +502,79 @@ class _PilotHomeState extends State<PilotHome> {
               selected: _showCompleted,
               onSelected: (value) => setState(() => _showCompleted = value)),
         ]),
+        Wrap(spacing: 7, runSpacing: 7, children: [
+          _filterChip(
+              'Category',
+              _categoryFilter,
+              _tasks
+                  .map((task) => task.category)
+                  .where((value) => value.isNotEmpty)
+                  .toSet()
+                  .toList(),
+              (value) => setState(() => _categoryFilter = value)),
+          _filterChip(
+              'Tag',
+              _tagFilter,
+              _tasks.expand((task) => task.tags).toSet().toList(),
+              (value) => setState(() => _tagFilter = value)),
+          _filterChip(
+              'Priority',
+              _priorityFilter?.toString(),
+              ['0', '1', '2', '3'],
+              (value) => setState(() =>
+                  _priorityFilter = value == null ? null : int.parse(value))),
+          _filterChip(
+              'Due',
+              _dueFilter == 'Any deadline' ? null : _dueFilter,
+              ['Overdue', 'Next 7 days', 'No deadline'],
+              (value) => setState(() => _dueFilter = value ?? 'Any deadline')),
+          _filterChip('Sort', _taskSort, ['Deadline', 'Priority', 'Title'],
+              (value) => setState(() => _taskSort = value ?? 'Deadline')),
+          TextButton(
+              onPressed: () => setState(() {
+                    _categoryFilter = null;
+                    _tagFilter = null;
+                    _priorityFilter = null;
+                    _dueFilter = 'Any deadline';
+                    _taskSort = 'Deadline';
+                  }),
+              child: const Text('Clear filters')),
+        ]),
         if (tasks.isEmpty) _empty('No matching tasks.'),
         ...tasks.map(_taskTile),
       ],
     ]);
   }
 
+  Widget _filterChip(String label, String? selected, List<String> choices,
+      ValueChanged<String?> onChanged) {
+    return ActionChip(
+        label: Text(selected == null ? label : '$label: $selected'),
+        avatar: const Icon(Icons.arrow_drop_down),
+        onPressed: () async {
+          final result = await showDialog<String>(
+              context: context,
+              builder: (context) => SimpleDialog(title: Text(label), children: [
+                    SimpleDialogOption(
+                        onPressed: () => Navigator.pop(context, ''),
+                        child: const Text('Any')),
+                    ...choices.map((value) => SimpleDialogOption(
+                        onPressed: () => Navigator.pop(context, value),
+                        child: Text(value))),
+                  ]));
+          if (result != null && mounted)
+            onChanged(result.isEmpty ? null : result);
+        });
+  }
+
   Widget _taskTile(PilotTask task) => Card(
         child: ListTile(
           leading: Checkbox(
-              value: task.completed,
-              onChanged: (value) => _perform(() =>
-                  _store.saveTask(_copyTask(task, completed: value ?? false)))),
+              value: task.effectiveCompleted,
+              onChanged: task.actionCompletion
+                  ? (_) => _showSteps(task)
+                  : (value) => _perform(() => _store
+                      .saveTask(_copyTask(task, completed: value ?? false)))),
           title: Text(task.title),
           subtitle: task.dueAt != null
               ? Text('Due ${_date(task.dueAt!)}')
@@ -497,17 +589,23 @@ class _PilotHomeState extends State<PilotHome> {
               if (option == 'archive')
                 _perform(
                     () => _store.saveTask(_copyTask(task, archived: true)));
+              if (option == 'steps') _showSteps(task);
             },
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'schedule', child: Text('Schedule')),
               PopupMenuItem(value: 'log', child: Text('Log time')),
+              PopupMenuItem(value: 'steps', child: Text('Actions')),
               PopupMenuItem(value: 'archive', child: Text('Archive')),
             ],
           ),
         ),
       );
 
-  PilotTask _copyTask(PilotTask task, {bool? completed, bool? archived}) =>
+  PilotTask _copyTask(PilotTask task,
+          {bool? completed,
+          bool? archived,
+          List<PilotStep>? steps,
+          bool? actionCompletion}) =>
       PilotTask(
           id: task.id,
           title: task.title,
@@ -519,8 +617,72 @@ class _PilotHomeState extends State<PilotHome> {
           archived: archived ?? task.archived,
           category: task.category,
           tags: task.tags,
-          steps: task.steps,
-          actionCompletion: task.actionCompletion);
+          steps: steps ?? task.steps,
+          actionCompletion: actionCompletion ?? task.actionCompletion);
+
+  Future<void> _showSteps(PilotTask task) async {
+    final steps = List<PilotStep>.from(task.steps);
+    var automatic = task.actionCompletion;
+    final save = await showDialog<bool>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+            builder: (context, local) => AlertDialog(
+                  title: Text(task.title),
+                  content: SizedBox(
+                      width: 380,
+                      child: SingleChildScrollView(
+                          child:
+                              Column(mainAxisSize: MainAxisSize.min, children: [
+                        SwitchListTile(
+                            title: const Text(
+                                'Complete when required actions are done'),
+                            value: automatic,
+                            onChanged: (value) =>
+                                local(() => automatic = value)),
+                        for (var i = 0; i < steps.length; i++)
+                          CheckboxListTile(
+                              title: Text(steps[i].title),
+                              subtitle: Text(
+                                  steps[i].required ? 'Required' : 'Optional'),
+                              value: steps[i].completed,
+                              onChanged: (value) => local(() {
+                                    final old = steps[i];
+                                    steps[i] = PilotStep(
+                                        id: old.id,
+                                        title: old.title,
+                                        required: old.required,
+                                        sourceId: old.sourceId,
+                                        parentId: old.parentId,
+                                        completed: value ?? false);
+                                  })),
+                        OutlinedButton.icon(
+                            icon: const Icon(Icons.add),
+                            label: const Text('Add action'),
+                            onPressed: () async {
+                              final fields = await _editFields(
+                                  'Add action', {'Action': ''},
+                                  requiredField: 'Action');
+                              if (fields != null)
+                                local(() => steps.add(PilotStep(
+                                    id: newId(), title: fields['Action']!)));
+                            }),
+                      ]))),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: const Text('Cancel')),
+                    FilledButton(
+                        onPressed:
+                            automatic && !steps.any((step) => step.required)
+                                ? null
+                                : () => Navigator.pop(context, true),
+                        child: const Text('Save')),
+                  ],
+                )));
+    if (save == true && mounted)
+      await _perform(() => _store.saveTask(
+          _copyTask(task, steps: steps, actionCompletion: automatic)));
+  }
 
   Future<void> _editTask({PilotTask? task, PilotCapture? capture}) async {
     final fields = await _editFields(
@@ -531,6 +693,10 @@ class _PilotHomeState extends State<PilotHome> {
           'Description': task?.description ?? '',
           'Purpose': task?.purpose ?? '',
           'Category': task?.category ?? '',
+          'Tags (comma separated)': task?.tags.join(', ') ?? '',
+          'Priority (0–3)': (task?.priority ?? 0).toString(),
+          'Due date (YYYY-MM-DD, optional)':
+              task?.dueAt?.toLocal().toIso8601String().split('T').first ?? '',
         },
         requiredField: 'Title');
     if (fields == null || !mounted) return;
@@ -540,6 +706,18 @@ class _PilotHomeState extends State<PilotHome> {
       return;
     }
     final id = task?.id ?? newId();
+    final priority = int.tryParse(fields['Priority (0–3)']!);
+    final dueText = fields['Due date (YYYY-MM-DD, optional)']!;
+    final due =
+        dueText.isEmpty ? null : DateTime.tryParse('${dueText}T23:59:59');
+    if (priority == null ||
+        priority < 0 ||
+        priority > 3 ||
+        (dueText.isNotEmpty && due == null)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Specify priority 0–3 and a valid due date.')));
+      return;
+    }
     await _perform(() async {
       final next = PilotTask(
           id: id,
@@ -547,11 +725,16 @@ class _PilotHomeState extends State<PilotHome> {
           description: fields['Description']!,
           purpose: fields['Purpose']!,
           category: fields['Category']!,
-          priority: task?.priority ?? 0,
-          dueAt: task?.dueAt,
+          priority: priority,
+          dueAt: due,
           completed: task?.completed ?? false,
           archived: task?.archived ?? false,
-          tags: task?.tags ?? [],
+          tags: fields['Tags (comma separated)']!
+              .split(',')
+              .map((tag) => tag.trim())
+              .where((tag) => tag.isNotEmpty)
+              .toSet()
+              .toList(),
           actionCompletion: task?.actionCompletion ?? false,
           steps: task?.steps ??
               [PilotStep(id: newId(), title: fields['Action to perform']!)]);
@@ -645,20 +828,41 @@ class _PilotHomeState extends State<PilotHome> {
           onPressed: _editBlock,
           icon: const Icon(Icons.add),
           label: const Text('Add time block')),
-      for (var index = 0; index < count; index++) ...[
-        _heading(_date(DateTime(start.year, start.month, start.day + index))),
-        ..._blocksFor(DateTime(start.year, start.month, start.day + index))
-            .map(_blockTile),
-        if (_blocksFor(DateTime(start.year, start.month, start.day + index))
-            .isEmpty)
-          _empty('No scheduled work'),
-      ],
+      SwitchListTile(
+          title: const Text('Agenda view'),
+          value: _calendarAgenda,
+          onChanged: (value) => setState(() => _calendarAgenda = value)),
+      if (!_calendarAgenda)
+        CalendarGrid(
+          date: date,
+          mode: _calendarMode,
+          blocks: _blocks,
+          titleFor: _title,
+          completedFor: (id) => _task(id)?.effectiveCompleted ?? false,
+          onOpen: (block) => _editBlock(block: block),
+          onDay: (day) => setState(() {
+            _calendarDate = day;
+            _calendarMode = 0;
+          }),
+          onAdd: (time) => _editBlock(initial: time),
+        ),
+      if (_calendarAgenda)
+        for (var index = 0; index < count; index++) ...[
+          _heading(_date(DateTime(start.year, start.month, start.day + index))),
+          ..._blocksFor(DateTime(start.year, start.month, start.day + index))
+              .map(_blockTile),
+          if (_blocksFor(DateTime(start.year, start.month, start.day + index))
+              .isEmpty)
+            _empty('No scheduled work'),
+        ],
     ]);
   }
 
-  List<PilotBlock> _blocksFor(DateTime date) =>
-      _blocks.where((block) => _overlaps(block.start, block.end, date)).toList()
-        ..sort((a, b) => a.start.compareTo(b.start));
+  List<PilotBlock> _blocksFor(DateTime date) => _blocks
+      .where(
+          (block) => _overlaps(block.start, block.latestEnd ?? block.end, date))
+      .toList()
+    ..sort((a, b) => a.start.compareTo(b.start));
 
   Widget _dateBar(
           DateTime date, ValueChanged<int> change, VoidCallback today) =>
@@ -682,7 +886,9 @@ class _PilotHomeState extends State<PilotHome> {
           child: ListTile(
         leading: const Icon(Icons.schedule),
         title: Text(_title(block.taskId)),
-        subtitle: Text(_range(block.start, block.end)),
+        subtitle: Text(block.latestStart == null && block.latestEnd == null
+            ? _range(block.start, block.end)
+            : 'Start ${_range(block.start, block.latestStart ?? block.start)} · End ${_range(block.end, block.latestEnd ?? block.end)}'),
         onTap: () => _editBlock(block: block),
       ));
 
@@ -699,22 +905,56 @@ class _PilotHomeState extends State<PilotHome> {
     return DateTime(day.year, day.month, day.day, time.hour, time.minute);
   }
 
-  Future<void> _editBlock({String? taskId, PilotBlock? block}) async {
+  Future<void> _editBlock(
+      {String? taskId, PilotBlock? block, DateTime? initial}) async {
     final id =
         block?.taskId ?? taskId ?? await _chooseTask('Schedule which task?');
     if (id == null || !mounted) return;
-    final date = await _pickDateTime(block?.start ?? _calendarDate);
+    final flexible = await showDialog<bool>(
+        context: context,
+        builder: (context) =>
+            SimpleDialog(title: const Text('Schedule timing'), children: [
+              SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Fixed times')),
+              SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Flexible start and end ranges')),
+            ]));
+    if (flexible == null || !mounted) return;
+    final date = await _pickDateTime(initial ?? block?.start ?? _calendarDate);
     if (date == null || !mounted) return;
     final end =
         await _pickDateTime(block?.end ?? date.add(const Duration(hours: 1)));
     if (end == null || !mounted) return;
-    if (!end.isAfter(date)) {
+    DateTime? latestStart, latestEnd;
+    if (flexible) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Choose latest possible start.')));
+      latestStart = await _pickDateTime(block?.latestStart ?? date);
+      if (latestStart == null || !mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Choose latest possible end.')));
+      latestEnd = await _pickDateTime(block?.latestEnd ?? end);
+      if (latestEnd == null || !mounted) return;
+    }
+    if (!end.isAfter(date) ||
+        (latestStart?.isBefore(date) ?? false) ||
+        (latestEnd?.isBefore(end) ?? false) ||
+        (latestStart != null &&
+            latestEnd != null &&
+            !latestEnd.isAfter(latestStart))) {
       ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('End must follow start.')));
       return;
     }
     await _perform(() => _store.saveBlock(PilotBlock(
-        id: block?.id ?? newId(), taskId: id, start: date, end: end)));
+        id: block?.id ?? newId(),
+        taskId: id,
+        start: date,
+        end: end,
+        latestStart: latestStart,
+        latestEnd: latestEnd)));
   }
 
   Widget _logPage() {
