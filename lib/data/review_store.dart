@@ -62,17 +62,39 @@ class ReviewStore {
   /// Fingerprint contains the record itself, preserving assessments across later plan edits.
   /// A genuine log correction gets a new assessment and can be reviewed independently.
   Future<List<LogAssessment>> refreshAssessments(
-      PilotStore pilot, PlanningStore planning) async {
-    final logs = await pilot.logs(),
-        blocks = await pilot.blocks(),
-        tasks = await pilot.tasks();
+      PilotStore pilot, PlanningStore planning,
+      {Set<String>? logIds}) async {
+    if (logIds?.isEmpty == true) return [];
+    final List<PilotLog> logs;
+    if (logIds != null && pilot is LogIdentityQuery) {
+      logs = await (pilot as LogIdentityQuery).logsByIds(logIds);
+    } else {
+      final all = await pilot.logs();
+      logs = logIds == null
+          ? all
+          : all.where((log) => logIds.contains(log.id)).toList();
+    }
+    if (logs.isEmpty) return [];
+    final blocks = await pilot.blocks(), tasks = await pilot.tasks();
     final goals = await planning.goals(),
         definitions = await planning.definitions(),
         focusLists = await planning.focusLists();
     final config = await settings();
     final result = <LogAssessment>[];
     await _db.transaction((txn) async {
-      final existingRows = await txn.query('log_assessments');
+      final List<Row> existingRows;
+      if (logIds == null) {
+        existingRows = await txn.query('log_assessments');
+      } else {
+        existingRows = [];
+        final keys = logs.map((log) => log.id).toList();
+        for (var i = 0; i < keys.length; i += 500) {
+          final chunk = keys.skip(i).take(500).toList();
+          final placeholders = List.filled(chunk.length, '?').join(',');
+          existingRows.addAll(await txn.query('log_assessments',
+              where: 'logId IN ($placeholders)', whereArgs: chunk));
+        }
+      }
       final existing = {
         for (final row in existingRows)
           (row['logId'], row['fingerprint']): row['payload'],
@@ -108,9 +130,9 @@ class ReviewStore {
     return result;
   }
 
-  Future<List<LogAssessment>> pending(
-          PilotStore pilot, PlanningStore planning) async =>
-      (await refreshAssessments(pilot, planning))
+  Future<List<LogAssessment>> pending(PilotStore pilot, PlanningStore planning,
+          {Set<String>? logIds}) async =>
+      (await refreshAssessments(pilot, planning, logIds: logIds))
           .where((a) => a.needsReview)
           .toList();
 

@@ -380,3 +380,15 @@ abstract class PilotStore {
   Future<void> saveReminder(PilotReminder item);
   Future<void> convertCapture(String captureId, PilotTask task);
 }
+
+/// Optional bounded history reads, leaving the full-store API available for
+/// exports, reconciliation and stores without an indexed implementation.
+abstract interface class DayLogQuery {
+  Future<List<PilotLog>> logsForPeriod(DateTime from, DateTime to);
+  Future<List<PilotCheckIn>> checkInsForPeriod(DateTime from, DateTime to);
+}
+
+/// Optional direct identifier lookup for evaluating only committed DAL changes.
+abstract interface class LogIdentityQuery {
+  Future<List<PilotLog>> logsByIds(Set<String> ids);
+}

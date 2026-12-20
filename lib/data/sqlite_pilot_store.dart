@@ -11,21 +11,29 @@ import 'voice_preferences_store.dart';
 import 'backup_store.dart';
 import 'appearance_store.dart';
 
-class SQLitePilotStore implements PilotStore {
+class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   SQLitePilotStore._(this._db);
   final Database _db;
   late final planning = PlanningStore.on(_db);
   late final review = ReviewStore.on(_db);
   late final voicePreferences = VoicePreferencesStore.on(_db);
   late final appearance = AppearanceStore.on(_db);
-  late final backup = BackupStore.on(_db, onRestored: () => _updates.add(null));
+  late final backup = BackupStore.on(_db, onRestored: () {
+    _updates.add(null);
+    _logUpdates.add(null);
+  });
   late final alarms =
       AlarmSettingsStore.on(_db, onChanged: () => _updates.add(null));
   late final templates =
       TemplateStore.on(_db, onChanged: () => _updates.add(null));
   final _updates = StreamController<void>.broadcast();
+  final _logUpdates = StreamController<String?>.broadcast();
   @override
   Stream<void> get changes => _updates.stream;
+
+  /// An ID identifies a freshly committed log revision. Null means a complete
+  /// backup replaced the profile and existing review state must be refreshed.
+  Stream<String?> get logChanges => _logUpdates.stream;
 
   static Future<SQLitePilotStore> open({String? path}) async {
     final db = await openDatabase(
@@ -73,6 +81,7 @@ class SQLitePilotStore implements PilotStore {
     await review.close();
     await _db.close();
     await _updates.close();
+    await _logUpdates.close();
   }
 
   static const _schema = [
@@ -195,12 +204,53 @@ class SQLitePilotStore implements PilotStore {
   @override
   Future<List<PilotLog>> logs() =>
       _list('logs', 'start DESC', PilotLog.fromRow);
+
+  @override
+  Future<List<PilotLog>> logsForPeriod(DateTime from, DateTime to) async {
+    if (!from.isBefore(to))
+      throw ArgumentError('Period end must follow start.');
+    final records = await _db.query('logs',
+        where: 'start < ? AND COALESCE(latestEnd, end) > ?',
+        whereArgs: [stamp(to), stamp(from)],
+        orderBy: 'start DESC');
+    return records.map(PilotLog.fromRow).toList();
+  }
+
+  @override
+  Future<List<PilotLog>> logsByIds(Set<String> ids) async {
+    if (ids.isEmpty) return [];
+    final keys = ids.toList();
+    final logs = <PilotLog>[];
+    // Bound SQL parameters for SQLite versions with the 999-variable limit.
+    for (var i = 0; i < keys.length; i += 500) {
+      final chunk = keys.skip(i).take(500).toList();
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final records = await _db.query('logs',
+          where: 'id IN ($placeholders)', whereArgs: chunk);
+      logs.addAll(records.map(PilotLog.fromRow));
+    }
+    logs.sort((a, b) => b.start.compareTo(a.start));
+    return logs;
+  }
+
   @override
   Future<List<PilotSession>> sessions() =>
       _list('sessions', 'startedAt DESC', PilotSession.fromRow);
   @override
   Future<List<PilotCheckIn>> checkIns() =>
       _list('checkins', 'createdAt DESC', PilotCheckIn.fromRow);
+  @override
+  Future<List<PilotCheckIn>> checkInsForPeriod(
+      DateTime from, DateTime to) async {
+    if (!from.isBefore(to))
+      throw ArgumentError('Period end must follow start.');
+    final records = await _db.query('checkins',
+        where: 'createdAt >= ? AND createdAt < ?',
+        whereArgs: [stamp(from), stamp(to)],
+        orderBy: 'createdAt DESC');
+    return records.map(PilotCheckIn.fromRow).toList();
+  }
+
   @override
   Future<List<PilotReminder>> reminders() =>
       _list('reminders', 'dueAt', PilotReminder.fromRow);
@@ -252,13 +302,14 @@ class SQLitePilotStore implements PilotStore {
   }
 
   @override
-  Future<void> saveLog(PilotLog item) {
+  Future<void> saveLog(PilotLog item) async {
     _title(item.title);
     validateInterval(item.start, item.end,
         latestStart: item.latestStart,
         latestEnd: item.latestEnd,
         fixedSeconds: item.fixedDurationSeconds);
-    return _write((db) => _upsert(db, 'logs', item.toRow()));
+    await _write((db) => _upsert(db, 'logs', item.toRow()));
+    _logUpdates.add(item.id);
   }
 
   void _validateSession(PilotSession item) {
