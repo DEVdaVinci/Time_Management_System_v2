@@ -457,9 +457,10 @@ class _PilotHomeState extends State<PilotHome> {
         breakTaskId = selection.isEmpty ? null : selection;
       }
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Could not read Break List: $error')));
+      }
       return;
     }
     final now = DateTime.now();
