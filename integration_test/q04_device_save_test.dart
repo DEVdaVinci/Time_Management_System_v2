@@ -49,21 +49,22 @@ Future<void> _seed(Database db) async {
   await db.transaction((tx) async {
     final batch = tx.batch();
     for (var i = 0; i < 1000; i++) {
-      batch.insert(
-          'tasks',
-          PilotTask(
-            id: 'fixture-task-$i',
-            title: i == 0 ? 'Q04 task initial' : 'Fixture task $i',
-            description: 'Synthetic task for benchmark',
-            purpose: 'Measure local save latency',
-            priority: i % 4,
-            dueAt:
-                i == 0 ? DateTime(2000) : history.add(Duration(days: i ~/ 10)),
-            category: 'Benchmark',
-            tags: ['fixture'],
-            steps: [PilotStep(id: 'fixture-step-$i', title: 'Read')],
-            actionCompletion: true,
-          ).toRow());
+      batch.insert('tasks', {
+        'id': 'fixture-task-$i',
+        'title': i == 0 ? 'Q04 task initial' : 'Fixture task $i',
+        'description': 'Synthetic task for benchmark',
+        'purpose': 'Measure local save latency',
+        'priority': i % 4,
+        'dueAt': stamp(
+            i == 0 ? DateTime(2000) : history.add(Duration(days: i ~/ 10))),
+        'completed': 0,
+        'archived': 0,
+        'category': 'Benchmark',
+        'tags': '["fixture"]',
+        'steps': '[{"id":"fixture-step-$i","title":"Read",'
+            '"required":1,"completed":0,"sourceId":null,"parentId":null}]',
+        'actionCompletion': 1,
+      });
     }
     for (var i = 0; i < 10000; i++) {
       final at = i == 0 ? today : history.add(Duration(minutes: i * 15));
