@@ -116,8 +116,26 @@ class _PlanningHomeState extends State<PlanningHome> {
                             if (goal.completed) 'Marked complete',
                             ...goal.criteria.map((criterion) {
                               final r = graph.result(criterion);
-                              return '${criterion.title} · ${r.progress?.toStringAsFixed(0) ?? '—'}%'
-                                  '${r.met == null ? '' : r.met! ? ' · met' : ' · unmet'}';
+                              final unit = criterion.unit.isEmpty
+                                  ? ''
+                                  : ' ${criterion.unit}';
+                              final comparison = switch (criterion.comparison) {
+                                Comparison.atLeast => '≥',
+                                Comparison.atMost => '≤',
+                                Comparison.equal => '='
+                              };
+                              final measured = criterion.method ==
+                                  CriterionMethod.measurement;
+                              return [
+                                criterion.title,
+                                if (measured) 'Observed ${r.value ?? '—'}$unit',
+                                if (measured && criterion.target != null)
+                                  'Target $comparison ${criterion.target}$unit',
+                                if (r.progress != null)
+                                  '${r.progress!.toStringAsFixed(0)}%',
+                                if (r.count != null) '${r.count}/${r.total}',
+                                if (r.met != null) r.met! ? 'met' : 'unmet',
+                              ].join(' · ');
                             })
                           ].join('\n')),
                           onTap: () => _editGoal(goal),
@@ -158,6 +176,12 @@ class _PlanningHomeState extends State<PlanningHome> {
               ]),
               _section('Focus Lists · ${focus.included.length} relevant now',
                   () => _editFocus(), [
+                if (focus.sources.isNotEmpty)
+                  OutlinedButton.icon(
+                      onPressed: () =>
+                          _showFocusPreview(DateTime.now(), focusLists),
+                      icon: const Icon(Icons.account_tree_outlined),
+                      label: const Text('Preview current relevance')),
                 for (final list in focusLists)
                   Card(
                       child: ListTile(
@@ -321,11 +345,25 @@ class _PlanningHomeState extends State<PlanningHome> {
           }
           final steps = WorkGraph(definitions)
               .snapshotSteps(selectedRoots, selections: selections);
+          bool requiredLeaf(PilotStep step) {
+            if (!step.required ||
+                steps.any((child) => child.parentId == step.id)) {
+              return false;
+            }
+            var parent = step.parentId;
+            while (parent != null) {
+              final ancestor = steps.firstWhere((item) => item.id == parent);
+              if (!ancestor.required) return false;
+              parent = ancestor.parentId;
+            }
+            return true;
+          }
+
           await widget.pilot.saveTask(PilotTask(
               id: newId(),
               title: title.text.trim(),
               steps: steps,
-              actionCompletion: steps.any((s) => s.required)));
+              actionCompletion: steps.any(requiredLeaf)));
         });
     title.dispose();
   }
@@ -421,6 +459,8 @@ class _PlanningHomeState extends State<PlanningHome> {
         TextEditingController(text: original?.baseline?.toString());
     final unit = TextEditingController(text: original?.unit);
     final observation = TextEditingController();
+    final observationNote = TextEditingController();
+    var observedAt = DateTime.now();
     var kind = original?.kind ?? CriterionKind.discrete;
     var method = original?.method ?? CriterionMethod.manual;
     var comparison = original?.comparison ?? Comparison.atLeast;
@@ -494,8 +534,29 @@ class _PlanningHomeState extends State<PlanningHome> {
                 for (final item in observations)
                   ListTile(
                       title: Text('${item.value} ${unit.text}'),
-                      subtitle: Text(_date(item.at))),
+                      subtitle: Text([
+                        _date(item.at),
+                        if (item.note.isNotEmpty) item.note,
+                      ].join('\n'))),
                 _number(observation, 'Add observation (optional)'),
+                ListTile(
+                    title: const Text('Observation date'),
+                    subtitle: Text(_date(observedAt)),
+                    onTap: () async {
+                      final picked = await _pickDate(observedAt);
+                      if (picked != null) {
+                        final now = DateTime.now();
+                        update(() => observedAt = DateTime(
+                            picked.year,
+                            picked.month,
+                            picked.day,
+                            now.hour,
+                            now.minute,
+                            now.second));
+                      }
+                    }),
+                _text(observationNote,
+                    'Observation note or exception (optional)'),
               ],
             ],
         save: () async {
@@ -522,10 +583,22 @@ class _PlanningHomeState extends State<PlanningHome> {
               goalIds: method == CriterionMethod.count ? goalIds : [],
               observations: [
                 ...observations,
-                if (value != null) Measurement(at: DateTime.now(), value: value)
+                if (value != null)
+                  Measurement(
+                      at: observedAt,
+                      value: value,
+                      note: observationNote.text.trim())
               ]);
         });
-    for (final c in [title, manual, target, baseline, unit, observation]) {
+    for (final c in [
+      title,
+      manual,
+      target,
+      baseline,
+      unit,
+      observation,
+      observationNote
+    ]) {
       c.dispose();
     }
     return result;
@@ -683,6 +756,19 @@ class _PlanningHomeState extends State<PlanningHome> {
                         start = s;
                         end = e;
                       })),
+              if (items.isNotEmpty && end.isAfter(start))
+                OutlinedButton.icon(
+                    onPressed: () => _showFocusPreview(start, [
+                          FocusList(
+                              id: original?.id ?? 'preview',
+                              title:
+                                  title.text.isEmpty ? 'This list' : title.text,
+                              start: start,
+                              end: end,
+                              items: items),
+                        ]),
+                    icon: const Icon(Icons.account_tree_outlined),
+                    label: const Text('Preview inherited rules')),
               for (var i = 0; i < items.length; i++)
                 ListTile(
                     title: Text(_focusName(items[i])),
@@ -759,6 +845,79 @@ class _PlanningHomeState extends State<PlanningHome> {
           .map((item) => item.$2)
           .firstOrNull ??
       r.ref;
+  String _focusKeyName(String key) {
+    final separator = key.indexOf(':');
+    if (separator < 0) return key;
+    final kind = FocusKind.values.byName(key.substring(0, separator));
+    return _focusName(FocusRule(kind: kind, ref: key.substring(separator + 1)));
+  }
+
+  Future<void> _showFocusPreview(DateTime at, List<FocusList> lists) async {
+    final graph = GoalGraph(goals, tasks);
+    final work = WorkGraph(definitions);
+    final effective = resolveFocus(at, lists, graph, work);
+    final explanations = <String, List<String>>{};
+    for (final list in lists) {
+      if (at.isBefore(list.start) || !at.isBefore(list.end)) continue;
+      for (final rule in list.items) {
+        final single = resolveFocus(
+            at,
+            [
+              FocusList(
+                  id: list.id,
+                  title: list.title,
+                  start: list.start,
+                  end: list.end,
+                  items: [rule]),
+            ],
+            graph,
+            work);
+        for (final key in {...single.included, ...single.excluded}) {
+          final origin = _focusName(rule);
+          final relation = key == rule.key
+              ? 'Direct rule: $origin'
+              : 'Inherited via $origin → ${_focusKeyName(key)}';
+          explanations.putIfAbsent(key, () => []).add(
+              '${list.title} · ${rule.include ? 'Include' : 'Exclude'} · $relation');
+        }
+      }
+    }
+    final keys = {...effective.included, ...effective.excluded}.toList()
+      ..sort((a, b) => _focusKeyName(a).compareTo(_focusKeyName(b)));
+    await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+              title: const Text('Effective Focus List'),
+              content: SizedBox(
+                  width: 480,
+                  child: SingleChildScrollView(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                        const Text(
+                            'Explicit exclusions take precedence over inherited and direct inclusions.'),
+                        if (keys.isEmpty)
+                          const ListTile(
+                              title: Text('No relevant rules for this date.')),
+                        for (final key in keys)
+                          ListTile(
+                            leading: Icon(effective.excluded.contains(key)
+                                ? Icons.remove_circle_outline
+                                : Icons.check_circle_outline),
+                            title: Text(
+                                '${_focusKeyName(key)} · ${effective.excluded.contains(key) ? 'Excluded' : 'Relevant'}'),
+                            subtitle: Text(explanations[key]?.join('\n') ?? ''),
+                          ),
+                      ]))),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Close'))
+              ],
+            ));
+  }
+
   double? _parse(String input) {
     if (input.trim().isEmpty) return null;
     final value = double.tryParse(input);
@@ -833,9 +992,11 @@ class _PlanningHomeState extends State<PlanningHome> {
       required Future<void> Function() save}) async {
     String? error;
     var saving = false;
-    await showDialog<void>(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<void>(
         context: context,
         barrierDismissible: false,
+        themes: InheritedTheme.capture(from: context, to: navigator.context),
         builder: (dialogContext) => StatefulBuilder(
             builder: (context, update) => AlertDialog(
                   title: Text(heading),
@@ -883,5 +1044,7 @@ class _PlanningHomeState extends State<PlanningHome> {
                         child: Text(saving ? 'Saving…' : 'Save'))
                   ],
                 )));
+    await navigator.push(route);
+    await route.completed;
   }
 }

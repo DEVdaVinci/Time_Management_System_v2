@@ -13,6 +13,14 @@ Future<void> _settle(WidgetTester tester) async {
   await tester
       .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
   await tester.pump(const Duration(milliseconds: 400));
+  for (var i = 0;
+      i < 25 && find.byType(CircularProgressIndicator).evaluate().isNotEmpty;
+      i++) {
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  await tester.pump();
 }
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {
