@@ -450,6 +450,18 @@ class _ConfigurableCheckInHomeState extends State<ConfigurableCheckInHome> {
     }
   }
 
+  String? _dropdownValue(CheckInQuestion question, String? answer) {
+    if (answer == null || answer.trim().isEmpty) return null;
+    if (question.type == QuestionType.yesNo) {
+      final normalized = answer.trim().toLowerCase();
+      if (normalized == 'yes') return 'Yes';
+      if (normalized == 'no') return 'No';
+      return null;
+    }
+    final scale = int.tryParse(answer);
+    return scale == null || scale < 0 || scale > 10 ? null : scale.toString();
+  }
+
   @override
   Widget build(BuildContext context) {
     final item = draft;
@@ -510,10 +522,8 @@ class _ConfigurableCheckInHomeState extends State<ConfigurableCheckInHome> {
                               onChanged: (value) => _answer(question.id, value))
                           : DropdownButtonFormField<String>(
                               key: ValueKey(question.id),
-                              value:
-                                  item.answers[question.id]?.isNotEmpty == true
-                                      ? item.answers[question.id]
-                                      : null,
+                              value: _dropdownValue(
+                                  question, item.answers[question.id]),
                               decoration: InputDecoration(
                                   labelText: question.prompt,
                                   helperText: question.required

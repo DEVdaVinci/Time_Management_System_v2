@@ -13,6 +13,7 @@ import 'ui/review_home.dart';
 import 'ui/alarm_settings_home.dart';
 import 'ui/backup_home.dart';
 import 'domain/review.dart';
+import 'domain/pilot_store.dart' hide Row;
 import 'domain/calendar_time.dart';
 
 Future<void> main() async {
@@ -152,25 +153,80 @@ class _TimeManagementAppState extends State<TimeManagementApp>
       final fresh = pending
           .where((item) => !_prompted.contains(item.fingerprint))
           .toList();
+      final intendedIds = fresh
+          .expand((item) => item.segments
+              .where((segment) => segment.needsReview)
+              .expand((segment) => segment.blockIds))
+          .toSet();
+      final blocks = (await widget.store.blocks())
+          .where((block) => intendedIds.contains(block.id))
+          .toList();
+      final tasks = await widget.store.tasks();
+      final intended = tasks
+          .where((task) => blocks.any((block) => block.taskId == task.id))
+          .toList();
+      final resumable = intended
+          .where((task) => !task.archived && !task.effectiveCompleted)
+          .toList();
       final context = navigator.currentState?.overlay?.context;
       if (context == null || !context.mounted || fresh.isEmpty) return;
       _prompted.addAll(fresh.map((item) => item.fingerprint));
-      final open = await showDialog<bool>(
+      var reason = '';
+      final action = await showDialog<String>(
           context: context,
           builder: (context) => AlertDialog(
                 title: const Text('Review a change of plan'),
-                content: Text(
-                    '${fresh.length} logged activity entries need your review. Check the intended work and record your reason.'),
+                content: SingleChildScrollView(
+                    child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text(
+                          '${fresh.length} logged activity entries need your review. Check the intended work and record your reason.'),
+                      for (final task in intended)
+                        ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(task.title),
+                            subtitle: task.purpose.isEmpty
+                                ? null
+                                : Text(task.purpose)),
+                      if (intended.isEmpty)
+                        const Text(
+                            'No specific planned task is available for these entries.'),
+                      if (resumable.length == 1)
+                        TextFormField(
+                            decoration: const InputDecoration(
+                                labelText:
+                                    'Why did the plan change? (optional)'),
+                            onChanged: (value) => reason = value.trim()),
+                    ])),
                 actions: [
                   TextButton(
-                      onPressed: () => Navigator.pop(context, false),
+                      onPressed: () => Navigator.pop(context, 'later'),
                       child: const Text('Later')),
+                  if (resumable.length == 1)
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, 'resume'),
+                        child: const Text('Resume task')),
                   FilledButton(
-                      onPressed: () => Navigator.pop(context, true),
+                      onPressed: () => Navigator.pop(context, 'review'),
                       child: const Text('Review')),
                 ],
               ));
-      if (open == true && mounted) {
+      if (action == 'resume' && resumable.length == 1) {
+        final task = resumable.single;
+        await widget.store.startSession(PilotSession(
+            id: newId(), taskId: task.id, startedAt: DateTime.now()));
+        final relevantBlocks = blocks
+            .where((block) => block.taskId == task.id)
+            .map((block) => block.id)
+            .toSet();
+        for (final assessment in fresh.where((item) => item.segments
+            .any((segment) => segment.blockIds.any(relevantBlocks.contains)))) {
+          await widget.store.review.markReviewed(assessment, reason: reason);
+        }
+      }
+      if (action == 'review' && mounted) {
         await navigator.currentState?.push(MaterialPageRoute<void>(
             builder: (_) => ReviewHome(
                 store: widget.store.review,

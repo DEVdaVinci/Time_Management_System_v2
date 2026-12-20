@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:timezone/timezone.dart' as tz;
 import '../data/planning_store.dart';
 import '../data/review_store.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/planning.dart';
 import '../domain/review.dart';
+import '../domain/calendar_time.dart';
 
 class ReviewHome extends StatefulWidget {
   const ReviewHome(
@@ -22,6 +24,7 @@ class ReviewHome extends StatefulWidget {
 class _ReviewHomeState extends State<ReviewHome> {
   List<PilotLog> logs = [];
   List<PilotTask> tasks = [];
+  List<PilotBlock> blocks = [];
   List<LogAssessment> assessments = [];
   List<StateSample> samples = [];
   List<Goal> goals = [];
@@ -58,6 +61,7 @@ class _ReviewHomeState extends State<ReviewHome> {
           await widget.store.refreshAssessments(widget.pilot, widget.planning);
       final nextLogs = await widget.pilot.logs(),
           nextTasks = await widget.pilot.tasks();
+      final nextBlocks = await widget.pilot.blocks();
       final nextSamples = await widget.store.samples(),
           nextSettings = await widget.store.settings();
       final nextGoals = await widget.planning.goals();
@@ -65,6 +69,7 @@ class _ReviewHomeState extends State<ReviewHome> {
       setState(() {
         logs = nextLogs;
         tasks = nextTasks;
+        blocks = nextBlocks;
         assessments = nextReviews;
         samples = nextSamples;
         settings = nextSettings;
@@ -92,6 +97,45 @@ class _ReviewHomeState extends State<ReviewHome> {
     final reviews = {for (final a in assessments) a.logId: a};
     final todaysLogs = logs.where((l) =>
         l.start.isBefore(tomorrow) && (l.latestEnd ?? l.end).isAfter(day));
+    DateTime clippedStart(DateTime value) => value.isBefore(day) ? day : value;
+    DateTime clippedEnd(DateTime value) =>
+        value.isAfter(tomorrow) ? tomorrow : value;
+    final planned = blocks
+        .where((block) =>
+            block.start.isBefore(tomorrow) &&
+            (block.latestEnd ?? block.end).isAfter(day))
+        .toList()
+      ..sort((a, b) => a.start.compareTo(b.start));
+    final exactPlanned = planned
+        .where((block) => block.latestStart == null && block.latestEnd == null);
+    var plannedUnion = Duration.zero;
+    var plannedActivity = Duration.zero;
+    var covered = day;
+    for (final block in exactPlanned) {
+      final start = clippedStart(block.start);
+      final end = clippedEnd(block.end);
+      plannedActivity += end.difference(start);
+      final from = start.isAfter(covered) ? start : covered;
+      if (end.isAfter(from)) {
+        plannedUnion += end.difference(from);
+        covered = end;
+      }
+    }
+    final byActivity = <String, Duration>{};
+    for (final log in todaysLogs
+        .where((log) => log.latestStart == null && log.latestEnd == null)) {
+      final name = tasks
+              .where((task) => task.id == log.taskId)
+              .map((task) => task.title)
+              .firstOrNull ??
+          log.title;
+      byActivity.update(
+          name,
+          (value) =>
+              value + clippedEnd(log.end).difference(clippedStart(log.start)),
+          ifAbsent: () =>
+              clippedEnd(log.end).difference(clippedStart(log.start)));
+    }
     final todaysSamples =
         samples.where((s) => !s.at.isBefore(day) && s.at.isBefore(tomorrow));
     final date = MaterialLocalizations.of(context).formatFullDate(day);
@@ -138,6 +182,14 @@ class _ReviewHomeState extends State<ReviewHome> {
                                       .headlineMedium),
                               Text(
                                   'Activity duration with overlap: ${_duration(totals.activityTime)}'),
+                              const SizedBox(height: 10),
+                              Text(
+                                  'Planned elapsed: ${_duration(plannedUnion)} · Observed elapsed: ${_duration(totals.elapsed)}'),
+                              Text(
+                                  'Planned activity with overlaps: ${_duration(plannedActivity)}'),
+                              if (planned.length != exactPlanned.length)
+                                Text(
+                                    '${planned.length - exactPlanned.length} flexible blocks excluded from exact planned totals.'),
                               for (final entry in totals.byAdherence.entries)
                                 ListTile(
                                     dense: true,
@@ -152,6 +204,15 @@ class _ReviewHomeState extends State<ReviewHome> {
                                     dense: true,
                                     title: Text(entry.key),
                                     trailing: Text(_duration(entry.value))),
+                              if (byActivity.isNotEmpty) ...[
+                                const Divider(),
+                                const Text('By activity (including overlaps)'),
+                                for (final entry in byActivity.entries)
+                                  ListTile(
+                                      dense: true,
+                                      title: Text(entry.key),
+                                      trailing: Text(_duration(entry.value))),
+                              ],
                             ]))),
                 Row(children: [
                   const Expanded(child: Text('Energy and state')),
@@ -193,6 +254,32 @@ class _ReviewHomeState extends State<ReviewHome> {
     final effects = <String, Contribution>{
       for (final s in review.segments) ...s.goalEffects
     };
+    final intendedIds = review.segments
+        .where((segment) => segment.needsReview)
+        .expand((segment) => segment.blockIds)
+        .toSet();
+    final intended =
+        blocks.where((block) => intendedIds.contains(block.id)).toList();
+    PilotTask? taskFor(String id) =>
+        tasks.where((task) => task.id == id).firstOrNull;
+    String intendedName(PilotBlock block) =>
+        taskFor(block.taskId)?.title ?? 'Unavailable planned task';
+    Future<void> saveReview() async {
+      if ((override != null ||
+              goalOverrides.containsValue(Contribution.regression)) &&
+          reason.text.trim().isEmpty) {
+        throw ArgumentError('Enter the reason for the correction.');
+      }
+      await widget.store.markReviewed(review,
+          override: override,
+          clearOverride: override == null,
+          reason: reason.text.trim(),
+          goalOverrides: goalOverrides);
+    }
+
+    PilotBlock? actionBlock;
+    bool revise = false;
+    bool saved = false;
     await _dialog(
         'Review ${log.title}',
         (update) => [
@@ -201,7 +288,45 @@ class _ReviewHomeState extends State<ReviewHome> {
                     title: Text(
                         '${_clock(s.start)} – ${_clock(s.end)} · ${s.adherence.name}'),
                     subtitle: Text(
-                        '${s.reason}\n${s.blockIds.map((id) => 'Block $id').join(', ')}')),
+                        '${s.reason}${s.blockIds.isEmpty ? '' : '\nIntended: ${s.blockIds.map((id) => blocks.where((block) => block.id == id).map(intendedName).firstOrNull ?? 'Unavailable scheduled item').join(', ')}'}')),
+              if (intended.isNotEmpty) const Text('Intended work'),
+              for (final block in intended)
+                Card(
+                    child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(intendedName(block),
+                                style: Theme.of(context).textTheme.titleMedium),
+                            Text(
+                                '${block.contextLabel} · ${_clock(block.start)} – ${_clock(block.end)}'),
+                            if (taskFor(block.taskId)?.purpose.isNotEmpty ??
+                                false)
+                              Text(
+                                  'Purpose: ${taskFor(block.taskId)!.purpose}'),
+                            Wrap(spacing: 8, runSpacing: 8, children: [
+                              if (taskFor(block.taskId)?.archived == false &&
+                                  taskFor(block.taskId)?.effectiveCompleted ==
+                                      false)
+                                OutlinedButton(
+                                    onPressed: () => update(() {
+                                          actionBlock = block;
+                                          revise = false;
+                                        }),
+                                    child: const Text('Resume this task')),
+                              OutlinedButton(
+                                  onPressed: () => update(() {
+                                        actionBlock = block;
+                                        revise = true;
+                                      }),
+                                  child: const Text('Revise schedule')),
+                            ]),
+                          ],
+                        ))),
+              if (actionBlock != null)
+                Text(
+                    'On Save: ${revise ? 'revise' : 'resume'} ${intendedName(actionBlock!)}'),
               DropdownButtonFormField<Adherence?>(
                   value: override,
                   decoration:
@@ -230,22 +355,107 @@ class _ReviewHomeState extends State<ReviewHome> {
                         .toList(),
                     onChanged: (v) =>
                         update(() => goalOverrides[goal.id] = v!)),
-              TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('Return to plan')),
             ], () async {
-      if ((override != null ||
-              goalOverrides.containsValue(Contribution.regression)) &&
-          reason.text.trim().isEmpty) {
-        throw ArgumentError('Enter the reason for the correction.');
+      await saveReview();
+      final selected = actionBlock;
+      if (selected != null && !revise) {
+        await widget.pilot.startSession(PilotSession(
+            id: newId(), taskId: selected.taskId, startedAt: DateTime.now()));
       }
-      await widget.store.markReviewed(review,
-          override: override,
-          clearOverride: override == null,
-          reason: reason.text.trim(),
-          goalOverrides: goalOverrides);
+      saved = true;
     });
+    if (mounted && saved && actionBlock != null && revise)
+      await _reviseBlock(actionBlock!);
     reason.dispose();
+  }
+
+  Future<void> _reviseBlock(PilotBlock block) async {
+    try {
+      final zone = block.zoneId;
+      DateTime civil = block.start.toLocal();
+      if (zone != null) {
+        initializeCalendarTime();
+        civil = tz.TZDateTime.from(block.start, tz.getLocation(zone));
+      }
+      if (!mounted) return;
+      final day = await showDatePicker(
+          context: context,
+          initialDate: DateTime(civil.year, civil.month, civil.day),
+          firstDate: DateTime(2000),
+          lastDate: DateTime(2100));
+      if (day == null || !mounted) return;
+      var initial = TimeOfDay.fromDateTime(civil);
+      DateTime? start;
+      while (start == null && mounted) {
+        final picked = await showTimePicker(
+            context: context,
+            initialTime: initial,
+            helpText: zone == null ? 'New start' : 'New start in $zone');
+        if (picked == null || !mounted) return;
+        initial = picked;
+        if (zone == null) {
+          start = DateTime(
+              day.year, day.month, day.day, picked.hour, picked.minute);
+        } else {
+          final resolution =
+              resolveWallTime(zone, day, picked.hour * 60 + picked.minute);
+          if (resolution.isGap) {
+            await showDialog<void>(
+                context: context,
+                builder: (context) => AlertDialog(
+                        title: const Text('That time does not exist'),
+                        content: Text('Choose another time in $zone.'),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(context),
+                              child: const Text('Choose again'))
+                        ]));
+            continue;
+          }
+          FoldChoice? fold;
+          if (resolution.isRepeated) {
+            fold = await showDialog<FoldChoice>(
+                context: context,
+                builder: (context) => SimpleDialog(
+                        title: const Text('This time occurs twice'),
+                        children: [
+                          for (var i = 0; i < resolution.candidates.length; i++)
+                            SimpleDialogOption(
+                                onPressed: () => Navigator.pop(
+                                    context,
+                                    i == 0
+                                        ? FoldChoice.earlier
+                                        : FoldChoice.later),
+                                child: Text(
+                                    '${i == 0 ? 'Earlier' : 'Later'} · ${resolution.candidates[i].offsetLabel}')),
+                        ]));
+            if (fold == null || !mounted) return;
+          }
+          start = resolution.choose(fold: fold);
+        }
+      }
+      if (!mounted || start == null) return;
+      final delta = start.difference(block.start);
+      await widget.pilot.saveBlock(PilotBlock(
+          id: block.id,
+          taskId: block.taskId,
+          start: start,
+          end: block.end.add(delta),
+          latestStart: block.latestStart?.add(delta),
+          latestEnd: block.latestEnd?.add(delta),
+          contextLabel: block.contextLabel,
+          allowedTaskIds: block.allowedTaskIds,
+          allowedCategories: block.allowedCategories,
+          unrestricted: block.unrestricted,
+          zoneId: zone));
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Schedule updated.')));
+    } catch (error) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not revise schedule: $error')));
+    }
   }
 
   Future<void> _editSettings() async {
