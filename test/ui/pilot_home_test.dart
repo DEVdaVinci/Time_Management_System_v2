@@ -105,6 +105,44 @@ class MemoryPilotStore implements PilotStore {
   }
 }
 
+class BoundedMemoryPilotStore extends MemoryPilotStore implements DayLogQuery {
+  int fullLogReads = 0;
+  int fullCheckInReads = 0;
+  final logWindows = <(DateTime, DateTime)>[];
+  final checkInWindows = <(DateTime, DateTime)>[];
+
+  @override
+  Future<List<PilotLog>> logs() async {
+    fullLogReads++;
+    return super.logs();
+  }
+
+  @override
+  Future<List<PilotCheckIn>> checkIns() async {
+    fullCheckInReads++;
+    return super.checkIns();
+  }
+
+  @override
+  Future<List<PilotLog>> logsForPeriod(DateTime from, DateTime to) async {
+    logWindows.add((from, to));
+    return logRows.values
+        .where((log) =>
+            log.start.isBefore(to) && (log.latestEnd ?? log.end).isAfter(from))
+        .toList();
+  }
+
+  @override
+  Future<List<PilotCheckIn>> checkInsForPeriod(
+      DateTime from, DateTime to) async {
+    checkInWindows.add((from, to));
+    return checkInRows.values
+        .where((checkIn) =>
+            !checkIn.createdAt.isBefore(from) && checkIn.createdAt.isBefore(to))
+        .toList();
+  }
+}
+
 Future<void> pumpShell(WidgetTester tester, MemoryPilotStore store,
     {Future<ReviewSettings> Function()? loadReviewSettings}) async {
   // Use a typical small screen, with sufficient height for scrollable forms.
@@ -146,6 +184,79 @@ Future<void> confirmPicker(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+      'off-tab saves never read historical logs; Log reads only its selected day',
+      (tester) async {
+    final store = BoundedMemoryPilotStore();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final tomorrow = DateTime(now.year, now.month, now.day + 1);
+    final yesterday = DateTime(now.year, now.month, now.day - 1);
+    await store.saveLog(PilotLog(
+        id: 'current',
+        title: 'Today entry',
+        start: today.add(const Duration(hours: 9)),
+        end: today.add(const Duration(hours: 10))));
+    await store.saveLog(PilotLog(
+        id: 'old',
+        title: 'Prior entry',
+        start: yesterday.add(const Duration(hours: 10)),
+        end: yesterday.add(const Duration(hours: 11))));
+    await pumpShell(tester, store);
+    try {
+      expect(store.logWindows, isEmpty);
+      expect(store.checkInWindows, isEmpty);
+      await store.saveTask(const PilotTask(id: 'new', title: 'New task'));
+      await tester.pumpAndSettle();
+      expect(store.logWindows, isEmpty);
+      await nav(tester, 'Log');
+      expect(store.logWindows.last, (today, tomorrow));
+      expect(store.checkInWindows.last, (today, tomorrow));
+      expect(find.text('Today entry'), findsOneWidget);
+      expect(find.text('Prior entry'), findsNothing);
+      await tapVisible(tester, find.byTooltip('Previous'));
+      expect(store.logWindows.last, (yesterday, today));
+      expect(store.checkInWindows.last, (yesterday, today));
+      expect(find.text('Prior entry'), findsOneWidget);
+      expect(find.text('Today entry'), findsNothing);
+      await nav(tester, 'Tasks');
+      final reads = store.logWindows.length;
+      await store.saveTask(const PilotTask(id: 'another', title: 'Another'));
+      await tester.pumpAndSettle();
+      expect(store.logWindows.length, reads);
+      expect(store.fullLogReads, 0);
+      expect(store.fullCheckInReads, 0);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await closeShell(tester, store);
+    }
+  });
+
+  testWidgets(
+      'large task list only builds nearby rows and keeps search across tabs',
+      (tester) async {
+    final store = MemoryPilotStore();
+    for (var i = 0; i < 1000; i++) {
+      store.taskRows['task-$i'] = PilotTask(id: 'task-$i', title: 'Task $i');
+    }
+    await pumpShell(tester, store);
+    try {
+      await nav(tester, 'Tasks');
+      expect(find.byType(Card).evaluate().length, lessThan(50));
+      final search = find.byWidgetPredicate((widget) =>
+          widget is TextField && widget.decoration?.hintText == 'Search tasks');
+      await tester.enterText(search, 'Task 999');
+      await tester.pumpAndSettle();
+      expect(find.text('Task 999'), findsOneWidget);
+      await nav(tester, 'Today');
+      await nav(tester, 'Tasks');
+      expect(tester.widget<TextField>(search).controller?.text, 'Task 999');
+      expect(find.text('Task 999'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await closeShell(tester, store);
+    }
+  });
   testWidgets('retain a title-only task as a draft', (tester) async {
     final store = MemoryPilotStore();
     await pumpShell(tester, store);

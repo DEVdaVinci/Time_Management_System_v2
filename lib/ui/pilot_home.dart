@@ -45,9 +45,13 @@ class PilotHome extends StatefulWidget {
 class _PilotHomeState extends State<PilotHome> {
   int _index = 0;
   int _refreshGeneration = 0;
+  int _logRefreshGeneration = 0;
   bool _loading = true;
+  bool _logLoading = false;
   String? _error;
+  String? _logError;
   String _search = '';
+  final _searchController = TextEditingController();
   bool _showCompleted = false;
   String? _categoryFilter;
   String? _tagFilter;
@@ -85,27 +89,25 @@ class _PilotHomeState extends State<PilotHome> {
   void dispose() {
     _subscription?.cancel();
     _clock?.cancel();
+    _searchController.dispose();
     super.dispose();
   }
 
   Future<void> _refresh() async {
     final request = ++_refreshGeneration;
+    if (_index == 3) unawaited(_refreshLogs());
     try {
       final tasks = await _store.tasks();
       final captures = await _store.captures();
       final blocks = await _store.blocks();
-      final logs = await _store.logs();
       final sessions = await _store.sessions();
-      final checkIns = await _store.checkIns();
       final reminders = await _store.reminders();
       if (!mounted || request != _refreshGeneration) return;
       setState(() {
         _tasks = tasks;
         _captures = captures;
         _blocks = blocks;
-        _logs = logs;
         _sessions = sessions;
-        _checkIns = checkIns;
         _reminders = reminders;
         _loading = false;
         _error = null;
@@ -117,6 +119,68 @@ class _PilotHomeState extends State<PilotHome> {
         _error = 'Could not load local data. Please retry.';
       });
     }
+  }
+
+  Future<void> _refreshLogs({bool reset = false}) async {
+    if (!mounted || _index != 3) return;
+    final request = ++_logRefreshGeneration;
+    final from = _day(_logDate);
+    final through = _nextDay(_logDate);
+    if (reset) {
+      setState(() {
+        _logLoading = true;
+        _logError = null;
+        _logs = [];
+        _checkIns = [];
+      });
+    }
+    final source = _store;
+    try {
+      final logs = source is DayLogQuery
+          ? await source.logsForPeriod(from, through)
+          : (await source.logs())
+              .where((log) =>
+                  log.start.isBefore(through) &&
+                  (log.latestEnd ?? log.end).isAfter(from))
+              .toList();
+      if (!mounted || _index != 3 || request != _logRefreshGeneration) return;
+      final checkIns = source is DayLogQuery
+          ? await source.checkInsForPeriod(from, through)
+          : (await source.checkIns())
+              .where((checkIn) =>
+                  !checkIn.createdAt.isBefore(from) &&
+                  checkIn.createdAt.isBefore(through))
+              .toList();
+      if (!mounted || _index != 3 || request != _logRefreshGeneration) return;
+      setState(() {
+        _logs = logs;
+        _checkIns = checkIns;
+        _logLoading = false;
+        _logError = null;
+      });
+    } catch (error) {
+      if (!mounted || _index != 3 || request != _logRefreshGeneration) return;
+      setState(() {
+        _logLoading = false;
+        _logError = 'Could not load this day. Please retry.';
+      });
+    }
+  }
+
+  void _navigate(int index) {
+    if (_index == index) return;
+    setState(() => _index = index);
+    if (index == 3) {
+      unawaited(_refreshLogs(reset: true));
+    } else {
+      ++_logRefreshGeneration;
+    }
+  }
+
+  void _selectLogDay(DateTime date) {
+    if (_day(date) == _day(_logDate)) return;
+    setState(() => _logDate = date);
+    unawaited(_refreshLogs(reset: true));
   }
 
   Future<void> _perform(Future<void> Function() action) async {
@@ -214,7 +278,7 @@ class _PilotHomeState extends State<PilotHome> {
                 },
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (index) => setState(() => _index = index),
+        onDestinationSelected: _navigate,
         destinations: const [
           NavigationDestination(
               icon: Icon(Icons.today_outlined), label: 'Today'),
@@ -239,6 +303,28 @@ class _PilotHomeState extends State<PilotHome> {
             key: PageStorageKey(key),
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
             children: children,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _lazyPage(String key, List<Widget> head, int count,
+      Widget Function(int) itemBuilder) {
+    return SafeArea(
+      top: false,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView.builder(
+            key: PageStorageKey(key),
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+            itemCount: count + 1,
+            itemBuilder: (context, index) => index == 0
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: head)
+                : itemBuilder(index - 1),
           ),
         ),
       ),
@@ -382,8 +468,7 @@ class _PilotHomeState extends State<PilotHome> {
       ...upcoming.map(_blockTile),
       _heading('Plan your day',
           action: TextButton(
-              onPressed: () => setState(() => _index = 2),
-              child: const Text('Calendar'))),
+              onPressed: () => _navigate(2), child: const Text('Calendar'))),
       OutlinedButton.icon(
           onPressed: _editBlock,
           icon: const Icon(Icons.event_available),
@@ -543,106 +628,116 @@ class _PilotHomeState extends State<PilotHome> {
     final inbox = _captures
         .where((capture) => !capture.dismissed && capture.taskId == null)
         .toList();
-    return _page('tasks', [
-      SegmentedButton<bool>(
-        segments: const [
-          ButtonSegment(value: false, label: Text('To-do')),
-          ButtonSegment(value: true, label: Text('Inbox'))
+    return _lazyPage(
+        'tasks',
+        [
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('To-do')),
+              ButtonSegment(value: true, label: Text('Inbox'))
+            ],
+            selected: {_inbox},
+            onSelectionChanged: (value) => setState(() => _inbox = value.first),
+          ),
+          const SizedBox(height: 16),
+          if (_inbox) ...[
+            FilledButton.icon(
+                onPressed: _capture,
+                icon: const Icon(Icons.add),
+                label: const Text('Save idea')),
+            if (inbox.isEmpty) _empty('Your inbox is clear.'),
+          ] else ...[
+            TextField(
+                controller: _searchController,
+                onChanged: (value) => setState(() => _search = value),
+                decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Search tasks',
+                    border: OutlineInputBorder())),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(
+                  child: FilledButton.icon(
+                      onPressed: _editTask,
+                      icon: const Icon(Icons.add),
+                      label: const Text('New task'))),
+              const SizedBox(width: 8),
+              FilterChip(
+                  label: const Text('Completed'),
+                  selected: _showCompleted,
+                  onSelected: (value) =>
+                      setState(() => _showCompleted = value)),
+            ]),
+            Wrap(spacing: 7, runSpacing: 7, children: [
+              _filterChip(
+                  'Category',
+                  _categoryFilter,
+                  _tasks
+                      .map((task) => task.category)
+                      .where((value) => value.isNotEmpty)
+                      .toSet()
+                      .toList(),
+                  (value) => setState(() => _categoryFilter = value)),
+              _filterChip(
+                  'Tag',
+                  _tagFilter,
+                  _tasks.expand((task) => task.tags).toSet().toList(),
+                  (value) => setState(() => _tagFilter = value)),
+              _filterChip(
+                  'Priority',
+                  _priorityFilter?.toString(),
+                  ['0', '1', '2', '3'],
+                  (value) => setState(() => _priorityFilter =
+                      value == null ? null : int.parse(value))),
+              _filterChip(
+                  'Due',
+                  _dueFilter == 'Any deadline' ? null : _dueFilter,
+                  ['Overdue', 'Next 7 days', 'No deadline'],
+                  (value) =>
+                      setState(() => _dueFilter = value ?? 'Any deadline')),
+              _filterChip('Sort', _taskSort, ['Deadline', 'Priority', 'Title'],
+                  (value) => setState(() => _taskSort = value ?? 'Deadline')),
+              TextButton(
+                  onPressed: () => setState(() {
+                        _categoryFilter = null;
+                        _tagFilter = null;
+                        _priorityFilter = null;
+                        _dueFilter = 'Any deadline';
+                        _taskSort = 'Deadline';
+                      }),
+                  child: const Text('Clear filters')),
+            ]),
+            if (tasks.isEmpty) _empty('No matching tasks.'),
+          ],
         ],
-        selected: {_inbox},
-        onSelectionChanged: (value) => setState(() => _inbox = value.first),
-      ),
-      const SizedBox(height: 16),
-      if (_inbox) ...[
-        FilledButton.icon(
-            onPressed: _capture,
-            icon: const Icon(Icons.add),
-            label: const Text('Save idea')),
-        if (inbox.isEmpty) _empty('Your inbox is clear.'),
-        ...inbox.map((capture) => Card(
-                child: ListTile(
-              title: Text(capture.title),
-              subtitle: Text(_date(capture.createdAt)),
-              trailing: PopupMenuButton<String>(
-                onSelected: (choice) {
-                  if (choice == 'convert') _editTask(capture: capture);
-                  if (choice == 'dismiss') {
-                    _perform(() => _store.saveCapture(PilotCapture(
-                        id: capture.id,
-                        title: capture.title,
-                        createdAt: capture.createdAt,
-                        dismissed: true)));
-                  }
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'convert', child: Text('Create task')),
-                  PopupMenuItem(value: 'dismiss', child: Text('Dismiss')),
-                ],
-              ),
-            ))),
-      ] else ...[
-        TextField(
-            onChanged: (value) => setState(() => _search = value),
-            decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search),
-                hintText: 'Search tasks',
-                border: OutlineInputBorder())),
-        const SizedBox(height: 10),
-        Row(children: [
-          Expanded(
-              child: FilledButton.icon(
-                  onPressed: _editTask,
-                  icon: const Icon(Icons.add),
-                  label: const Text('New task'))),
-          const SizedBox(width: 8),
-          FilterChip(
-              label: const Text('Completed'),
-              selected: _showCompleted,
-              onSelected: (value) => setState(() => _showCompleted = value)),
-        ]),
-        Wrap(spacing: 7, runSpacing: 7, children: [
-          _filterChip(
-              'Category',
-              _categoryFilter,
-              _tasks
-                  .map((task) => task.category)
-                  .where((value) => value.isNotEmpty)
-                  .toSet()
-                  .toList(),
-              (value) => setState(() => _categoryFilter = value)),
-          _filterChip(
-              'Tag',
-              _tagFilter,
-              _tasks.expand((task) => task.tags).toSet().toList(),
-              (value) => setState(() => _tagFilter = value)),
-          _filterChip(
-              'Priority',
-              _priorityFilter?.toString(),
-              ['0', '1', '2', '3'],
-              (value) => setState(() =>
-                  _priorityFilter = value == null ? null : int.parse(value))),
-          _filterChip(
-              'Due',
-              _dueFilter == 'Any deadline' ? null : _dueFilter,
-              ['Overdue', 'Next 7 days', 'No deadline'],
-              (value) => setState(() => _dueFilter = value ?? 'Any deadline')),
-          _filterChip('Sort', _taskSort, ['Deadline', 'Priority', 'Title'],
-              (value) => setState(() => _taskSort = value ?? 'Deadline')),
-          TextButton(
-              onPressed: () => setState(() {
-                    _categoryFilter = null;
-                    _tagFilter = null;
-                    _priorityFilter = null;
-                    _dueFilter = 'Any deadline';
-                    _taskSort = 'Deadline';
-                  }),
-              child: const Text('Clear filters')),
-        ]),
-        if (tasks.isEmpty) _empty('No matching tasks.'),
-        ...tasks.map(_taskTile),
-      ],
-    ]);
+        _inbox ? inbox.length : tasks.length,
+        (index) =>
+            _inbox ? _captureTile(inbox[index]) : _taskTile(tasks[index]));
   }
+
+  Widget _captureTile(PilotCapture capture) => Card(
+        key: ValueKey(capture.id),
+        child: ListTile(
+          title: Text(capture.title),
+          subtitle: Text(_date(capture.createdAt)),
+          trailing: PopupMenuButton<String>(
+            onSelected: (choice) {
+              if (choice == 'convert') _editTask(capture: capture);
+              if (choice == 'dismiss') {
+                _perform(() => _store.saveCapture(PilotCapture(
+                    id: capture.id,
+                    title: capture.title,
+                    createdAt: capture.createdAt,
+                    dismissed: true)));
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'convert', child: Text('Create task')),
+              PopupMenuItem(value: 'dismiss', child: Text('Dismiss')),
+            ],
+          ),
+        ),
+      );
 
   Widget _filterChip(String label, String? selected, List<String> choices,
       ValueChanged<String?> onChanged) {
@@ -667,6 +762,7 @@ class _PilotHomeState extends State<PilotHome> {
   }
 
   Widget _taskTile(PilotTask task) => Card(
+        key: ValueKey(task.id),
         child: ListTile(
           leading: Checkbox(
               value: task.effectiveCompleted,
@@ -1210,6 +1306,24 @@ class _PilotHomeState extends State<PilotHome> {
   }
 
   Widget _logPage() {
+    final dateBar = _dateBar(
+      _logDate,
+      (direction) => _selectLogDay(
+          DateTime(_logDate.year, _logDate.month, _logDate.day + direction)),
+      () => _selectLogDay(DateTime.now()),
+    );
+    if (_logLoading) {
+      return _page('log', [dateBar, const LinearProgressIndicator()]);
+    }
+    if (_logError != null) {
+      return _page('log', [
+        dateBar,
+        Text(_logError!),
+        TextButton(
+            onPressed: () => _refreshLogs(reset: true),
+            child: const Text('Retry')),
+      ]);
+    }
     final logs = _logs
         .where(
             (log) => _overlaps(log.start, log.latestEnd ?? log.end, _logDate))
@@ -1239,11 +1353,7 @@ class _PilotHomeState extends State<PilotHome> {
       }
     }
     return _page('log', [
-      _dateBar(
-          _logDate,
-          (direction) => setState(() => _logDate = DateTime(
-              _logDate.year, _logDate.month, _logDate.day + direction)),
-          () => setState(() => _logDate = DateTime.now())),
+      dateBar,
       Card(
           child: Padding(
               padding: const EdgeInsets.all(20),
