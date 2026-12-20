@@ -9,6 +9,7 @@ import 'alarm_settings_store.dart';
 import 'review_store.dart';
 import 'voice_preferences_store.dart';
 import 'backup_store.dart';
+import 'appearance_store.dart';
 
 class SQLitePilotStore implements PilotStore {
   SQLitePilotStore._(this._db);
@@ -16,6 +17,7 @@ class SQLitePilotStore implements PilotStore {
   late final planning = PlanningStore.on(_db);
   late final review = ReviewStore.on(_db);
   late final voicePreferences = VoicePreferencesStore.on(_db);
+  late final appearance = AppearanceStore.on(_db);
   late final backup = BackupStore.on(_db, onRestored: () => _updates.add(null));
   late final alarms =
       AlarmSettingsStore.on(_db, onChanged: () => _updates.add(null));
@@ -28,7 +30,7 @@ class SQLitePilotStore implements PilotStore {
   static Future<SQLitePilotStore> open({String? path}) async {
     final db = await openDatabase(
       path ?? '${await getDatabasesPath()}/pilot.sqlite',
-      version: 6,
+      version: 7,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, _) async {
         for (final statement in _schema) {
@@ -39,6 +41,7 @@ class SQLitePilotStore implements PilotStore {
         await ReviewStore.createSchema(db);
         await AlarmSettingsStore.createSchema(db);
         await VoicePreferencesStore.createSchema(db);
+        await AppearanceStore.createSchema(db);
       },
       onUpgrade: (db, oldVersion, _) async {
         if (oldVersion < 2) await PlanningStore.createSchema(db);
@@ -59,6 +62,7 @@ class SQLitePilotStore implements PilotStore {
               'ALTER TABLE blocks ADD COLUMN unrestricted INTEGER NOT NULL DEFAULT 0');
           await db.execute('ALTER TABLE blocks ADD COLUMN zoneId TEXT');
         }
+        if (oldVersion < 7) await AppearanceStore.createSchema(db);
       },
     );
     return SQLitePilotStore._(db);

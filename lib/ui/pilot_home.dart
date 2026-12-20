@@ -21,6 +21,7 @@ class PilotHome extends StatefulWidget {
       this.onAlarms,
       this.onCheckIn,
       this.onBackup,
+      this.onAppearance,
       this.zoneId,
       this.loadReviewSettings});
 
@@ -33,6 +34,7 @@ class PilotHome extends StatefulWidget {
   final VoidCallback? onAlarms;
   final VoidCallback? onCheckIn;
   final VoidCallback? onBackup;
+  final VoidCallback? onAppearance;
   final String? zoneId;
   final Future<ReviewSettings> Function()? loadReviewSettings;
 
@@ -1552,6 +1554,12 @@ class _PilotHomeState extends State<PilotHome> {
           builder: (context) => Scaffold(
               appBar: AppBar(title: const Text('Settings')),
               body: ListView(padding: const EdgeInsets.all(20), children: [
+                if (widget.onAppearance != null)
+                  ListTile(
+                      leading: const Icon(Icons.palette_outlined),
+                      title: const Text('Appearance'),
+                      subtitle: const Text('Light, dark and color scheme'),
+                      onTap: widget.onAppearance),
                 Text('Device features',
                     style: Theme.of(context).textTheme.titleLarge),
                 if (widget.onDeviceSettings != null)

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:timezone/timezone.dart' as zones;
 import 'data/sqlite_pilot_store.dart';
+import 'data/appearance_store.dart';
 import 'platform/cue_coordinator.dart';
 import 'platform/device.dart';
 import 'platform/device_settings.dart';
@@ -12,6 +13,7 @@ import 'ui/template_home.dart';
 import 'ui/review_home.dart';
 import 'ui/alarm_settings_home.dart';
 import 'ui/backup_home.dart';
+import 'ui/appearance.dart';
 import 'domain/review.dart';
 import 'domain/pilot_store.dart' hide Row;
 import 'domain/calendar_time.dart';
@@ -34,12 +36,14 @@ Future<void> main() async {
       // Typed local scheduling remains usable on platforms without the channel.
     }
     final cues = CueCoordinator(store, device, alarms: store.alarms)..start();
+    final appearance = await store.appearance.load();
     runApp(TimeManagementApp(
         store: store,
         device: device,
         cues: cues,
         zoneId: zoneId,
-        initialTimeIssues: timeIssues));
+        initialTimeIssues: timeIssues,
+        initialAppearance: appearance));
   } catch (error) {
     runApp(const MaterialApp(
         home: Scaffold(
@@ -63,12 +67,14 @@ class TimeManagementApp extends StatefulWidget {
       required this.cues,
       this.zoneId,
       this.initialTimeIssues = const [],
+      this.initialAppearance = const AppearancePreferences(),
       super.key});
   final SQLitePilotStore store;
   final DeviceServices device;
   final CueCoordinator cues;
   final String? zoneId;
   final List<WallTimeException> initialTimeIssues;
+  final AppearancePreferences initialAppearance;
 
   @override
   State<TimeManagementApp> createState() => _TimeManagementAppState();
@@ -82,12 +88,14 @@ class _TimeManagementAppState extends State<TimeManagementApp>
   final _prompted = <String>{};
   bool _reviewing = false;
   bool _checkInOpen = false;
+  late AppearancePreferences _appearance = widget.initialAppearance;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _reviewSubscription = widget.store.changes.listen((_) => _checkDeviation());
+    _reloadAppearance();
     widget.device.setCheckInRequestHandler(_consumeCheckInRequest);
     WidgetsBinding.instance
         .addPostFrameCallback((_) => _consumeCheckInRequest());
@@ -111,6 +119,20 @@ class _TimeManagementAppState extends State<TimeManagementApp>
                 ));
       });
     }
+  }
+
+  Future<void> _reloadAppearance() async {
+    try {
+      final value = await widget.store.appearance.load();
+      if (mounted) setState(() => _appearance = value);
+    } catch (_) {
+      // The already selected or default theme remains usable.
+    }
+  }
+
+  Future<void> _saveAppearance(AppearancePreferences preferences) async {
+    await widget.store.appearance.save(preferences);
+    if (mounted) setState(() => _appearance = preferences);
   }
 
   @override
@@ -285,29 +307,26 @@ class _TimeManagementAppState extends State<TimeManagementApp>
   Widget build(BuildContext context) => MaterialApp(
         navigatorKey: navigator,
         title: 'Time Management',
-        theme: ThemeData(
-            useMaterial3: true,
-            colorSchemeSeed: const Color(0xFF356B61),
-            brightness: Brightness.light),
-        darkTheme: ThemeData(
-            useMaterial3: true,
-            colorSchemeSeed: const Color(0xFF356B61),
-            brightness: Brightness.dark),
+        theme: appearanceTheme(Brightness.light, _appearance.accent),
+        darkTheme: appearanceTheme(Brightness.dark, _appearance.accent),
+        themeMode: appearanceThemeMode(_appearance.mode),
         home: PilotHome(
             store: widget.store,
             zoneId: _currentZoneId,
             loadReviewSettings: widget.store.review.settings,
+            onAppearance: () => navigator.currentState?.push(MaterialPageRoute<void>(
+                builder: (_) => AppearanceHome(
+                    initial: _appearance, onSave: _saveAppearance))),
             onPlan: () => navigator.currentState?.push(MaterialPageRoute<void>(
                 builder: (_) => PlanningHome(
                     store: widget.store.planning,
                     pilot: widget.store,
                     templates: widget.store.templates))),
-            onTemplates: () => navigator.currentState?.push(
-                MaterialPageRoute<void>(
-                    builder: (_) => TemplateHome(
-                        store: widget.store.templates,
-                        pilot: widget.store,
-                        zoneId: _currentZoneId))),
+            onTemplates: () => navigator.currentState?.push(MaterialPageRoute<void>(
+                builder: (_) => TemplateHome(
+                    store: widget.store.templates,
+                    pilot: widget.store,
+                    zoneId: _currentZoneId))),
             onDeviceSettings: () {
               navigator.currentState?.push(MaterialPageRoute<void>(
                   builder: (_) => DeviceSettings(
@@ -315,24 +334,21 @@ class _TimeManagementAppState extends State<TimeManagementApp>
                       onRefresh: widget.cues.refresh,
                       cueStatus: () => widget.cues.lastError)));
             },
-            onReview: () => navigator.currentState?.push(
-                MaterialPageRoute<void>(
-                    builder: (_) => ReviewHome(
-                        store: widget.store.review,
-                        pilot: widget.store,
-                        planning: widget.store.planning))),
-            onAlarms: () => navigator.currentState?.push(
-                MaterialPageRoute<void>(
-                    builder: (_) => AlarmSettingsHome(
-                        store: widget.store.alarms, zoneId: _currentZoneId))),
-            onBackup: () =>
-                navigator.currentState?.push(MaterialPageRoute<void>(
-                    builder: (_) => BackupHome(
-                        store: widget.store.backup,
-                        onRestored: () async {
-                          _prompted.clear();
-                          await widget.cues.refresh();
-                        }))),
+            onReview: () => navigator.currentState?.push(MaterialPageRoute<void>(
+                builder: (_) => ReviewHome(
+                    store: widget.store.review,
+                    pilot: widget.store,
+                    planning: widget.store.planning))),
+            onAlarms: () => navigator.currentState?.push(MaterialPageRoute<void>(
+                builder: (_) => AlarmSettingsHome(store: widget.store.alarms, zoneId: _currentZoneId))),
+            onBackup: () => navigator.currentState?.push(MaterialPageRoute<void>(
+                builder: (_) => BackupHome(
+                    store: widget.store.backup,
+                    onRestored: () async {
+                      _prompted.clear();
+                      await _reloadAppearance();
+                      await widget.cues.refresh();
+                    }))),
             onCheckIn: _openCheckIn,
             onVoice: () {
               final context = navigator.currentState?.overlay?.context;

@@ -8,6 +8,7 @@ import '../domain/pilot_store.dart';
 import '../domain/planning.dart';
 import '../domain/review.dart';
 import '../domain/templates.dart';
+import 'appearance_store.dart';
 
 class BackupSummary {
   BackupSummary(this.createdAt, this.schemaVersion, Map<String, int> tables)
@@ -142,7 +143,7 @@ class BackupStore {
       DatabaseExecutor tx, _Backup backup) async {
     final current = await _version(tx);
     if (backup.version == 5 &&
-        current == 6 &&
+        (current == 6 || current == 7) &&
         backup.tables.containsKey('blocks')) {
       for (final row in backup.tables['blocks']!) {
         row.putIfAbsent('contextLabel', () => 'Work');
@@ -151,9 +152,13 @@ class BackupStore {
         row.putIfAbsent('unrestricted', () => 0);
         row.putIfAbsent('zoneId', () => null);
       }
-    } else if (backup.version != current) {
+    } else if (backup.version != current &&
+        !(backup.version == 6 && current == 7)) {
       throw const FormatException(
           'Backup schema differs from this version of the app.');
+    }
+    if (current == 7 && (backup.version == 5 || backup.version == 6)) {
+      backup.tables.putIfAbsent('appearance_preferences', () => []);
     }
     final schema = await _schema(tx);
     if (backup.tables.length != schema.length ||
@@ -324,6 +329,12 @@ class BackupStore {
           break;
         case 'configurable_checkins':
           ConfigurableCheckIn.fromRow(_payload(row));
+          break;
+        case 'appearance_preferences':
+          if (row['id'] != 1)
+            throw const FormatException(
+                'Invalid appearance preference identity.');
+          AppearancePreferences.fromRow(row);
           break;
         default:
           if (row.containsKey('payload')) jsonDecode(row['payload'] as String);

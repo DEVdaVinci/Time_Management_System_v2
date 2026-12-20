@@ -214,7 +214,7 @@ void main() {
   });
 
   for (final version in [1, 2, 3, 4, 5]) {
-    test('v$version migrates to v6 without losing linked history', () async {
+    test('v$version migrates to v7 without losing linked history', () async {
       await _historicalDatabase(path, version);
       final migrated = store = await SQLitePilotStore.open(path: path);
       final old = (await migrated.tasks()).single;
@@ -243,7 +243,7 @@ void main() {
       store = null;
       final raw = await openDatabase(path);
       try {
-        expect(await raw.getVersion(), 6);
+        expect(await raw.getVersion(), 7);
         expect(await raw.rawQuery('PRAGMA foreign_key_check'), isEmpty);
       } finally {
         await raw.close();
