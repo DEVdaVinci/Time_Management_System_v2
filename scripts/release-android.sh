@@ -10,6 +10,9 @@ cd /workspace
 test -f "$TMS_KEYSTORE_FILE"
 [[ "$ANDROID_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
 test "$ANDROID_VERSION_CODE" -le 2100000000
+release_series="$(sed -nE 's/^version: ([0-9]+\.[0-9]+)\.[0-9]+(\+[0-9]+)?$/\1/p' pubspec.yaml)"
+test -n "$release_series"
+version_name="${release_series}.${ANDROID_VERSION_CODE}"
 
 flutter --version
 flutter pub get --enforce-lockfile
@@ -17,8 +20,8 @@ dart format --output=none --set-exit-if-changed lib test
 flutter analyze --no-pub
 flutter test --no-pub
 flutter build apk --release --no-pub --target-platform android-arm64 \
-    --build-number "$ANDROID_VERSION_CODE"
-flutter build appbundle --release --no-pub --build-number "$ANDROID_VERSION_CODE"
+    --build-number "$ANDROID_VERSION_CODE" --build-name "$version_name"
+flutter build appbundle --release --no-pub --build-number "$ANDROID_VERSION_CODE" --build-name "$version_name"
 
 mkdir -p release-artifacts
 cp build/app/outputs/flutter-apk/app-release.apk release-artifacts/tms-arm64.apk
@@ -33,8 +36,10 @@ grep -Fq 'jar verified.' release-artifacts/aab-signature.txt
 badging="$("$build_tools/aapt" dump badging "$apk")"
 package_name="$(printf '%s\n' "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
 actual_code="$(printf '%s\n' "$badging" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p")"
+actual_name="$(printf '%s\n' "$badging" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p")"
 test "$package_name" = com.devdavinci.time_management_system
 test "$actual_code" = "$ANDROID_VERSION_CODE"
+test "$actual_name" = "$version_name"
 
 (
     cd release-artifacts
@@ -46,6 +51,7 @@ test "$actual_code" = "$ANDROID_VERSION_CODE"
     printf 'channel=android-signed-release\n'
     printf 'package_name=%s\n' "$package_name"
     printf 'version_code=%s\n' "$actual_code"
+    printf 'version_name=%s\n' "$actual_name"
     printf 'apk_target_platform=android-arm64\n'
     flutter --version
     java -version 2>&1

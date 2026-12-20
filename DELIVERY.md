@@ -58,7 +58,7 @@ Decide your long-term signing channel before installing an app you intend to upd
 
 ### Optional GitHub Releases and Obtainium
 
-For personal Android distribution, enable `ENABLE_GITHUB_RELEASE=true` after configuring the same protected release signing credentials. Successful owner promotions to `main` produce a signed APK, verify its revision and checksum, and publish `android-<versionCode>` as the latest GitHub Release. Publishing is performed by a separate job with release-write access. The Android version code increases with each new workflow run. Failed builds leave the existing release available.
+For personal Android distribution, enable `ENABLE_GITHUB_RELEASE=true` after configuring the same protected release signing credentials. Successful owner promotions to `main` produce a signed APK, verify its revision and checksum, and publish a version tag such as `v1.1.100101` as the latest GitHub Release. Its version matches the installed Android version name, and the last component is the monotonically increasing Android version code. Publishing is performed by a separate job with release-write access. Failed builds leave the existing release available.
 
 Install [Obtainium](https://github.com/ImranR98/Obtainium) on the phone and add this repository's URL as a GitHub source. Choose `tms-arm64.apk` as the asset. Private repositories require a narrowly scoped read-only GitHub token stored in Obtainium. Allow the Android installation permission for Obtainium, enable background installation, and install the production package through it. Some Android or Samsung settings can require user confirmation, so verify the first background upgrade on the actual device.
 

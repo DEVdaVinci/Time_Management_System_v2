@@ -471,8 +471,9 @@ class _InsightsHomeState extends State<InsightsHome> {
           onChanged: (metric) => setState(() {
                 _metric = metric!;
                 if (_comparison == _metric ||
-                    _comparison?.isRating != _metric.isRating)
+                    _comparison?.isRating != _metric.isRating) {
                   _comparison = null;
+                }
                 if (!_metric.isLogMetric) _grouping = InsightGrouping.day;
               })),
       const SizedBox(height: 12),

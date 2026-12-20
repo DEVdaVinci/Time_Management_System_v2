@@ -246,8 +246,9 @@ class _PilotHomeState extends State<PilotHome> {
       final id = log.taskId ?? log.definitionId;
       if (id == null) continue;
       counts[id] = (counts[id] ?? 0) + 1;
-      if (lastUsed[id] == null || lastUsed[id]!.isBefore(log.end))
+      if (lastUsed[id] == null || lastUsed[id]!.isBefore(log.end)) {
         lastUsed[id] = log.end;
+      }
     }
     return [
       for (final task in tasks.where((t) => !t.archived))
@@ -2041,7 +2042,8 @@ class _PilotHomeState extends State<PilotHome> {
               widget.onBackup!),
       ];
       Navigator.of(context).push(MaterialPageRoute<void>(
-          builder: (_) => FeatureDirectory(title: 'Settings', links: links)));
+          builder: (_) => FeatureDirectory(
+              title: 'Settings', links: links, closeOnSelect: false)));
       return;
     }
     Navigator.push(

@@ -11,9 +11,14 @@ class FeatureLink {
 }
 
 class FeatureDirectory extends StatefulWidget {
-  const FeatureDirectory({super.key, required this.title, required this.links});
+  const FeatureDirectory(
+      {super.key,
+      required this.title,
+      required this.links,
+      this.closeOnSelect = true});
   final String title;
   final List<FeatureLink> links;
+  final bool closeOnSelect;
   @override
   State<FeatureDirectory> createState() => _FeatureDirectoryState();
 }
@@ -54,7 +59,7 @@ class _FeatureDirectoryState extends State<FeatureDirectory> {
                         title: Text(link.title),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () {
-                          Navigator.pop(context);
+                          if (widget.closeOnSelect) Navigator.pop(context);
                           link.open();
                         }),
                 ],
