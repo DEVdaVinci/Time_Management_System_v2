@@ -446,16 +446,13 @@ class VoiceCommands {
         _choices = matches;
         return _ask(
             'choice',
-            'Which task? ' +
-                List.generate(matches.length, (index) {
-                  final task = matches[index];
-                  final context = [
-                    task.category,
-                    task.description,
-                    task.purpose
-                  ].where((value) => value.isNotEmpty).join(', ');
-                  return '${index + 1}. ${task.title}${context.isEmpty ? '' : ' ($context)'}';
-                }).join('. '));
+            'Which task? ${List.generate(matches.length, (index) {
+              final task = matches[index];
+              final context = [task.category, task.description, task.purpose]
+                  .where((value) => value.isNotEmpty)
+                  .join(', ');
+              return '${index + 1}. ${task.title}${context.isEmpty ? '' : ' ($context)'}';
+            }).join('. ')}');
       }
       if (matches.isEmpty && operation == 'schedule') {
         return _ask('title',

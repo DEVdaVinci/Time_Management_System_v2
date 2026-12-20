@@ -24,16 +24,16 @@ Future<void> main() async {
     final cues = CueCoordinator(store, device, alarms: store.alarms)..start();
     runApp(TimeManagementApp(store: store, device: device, cues: cues));
   } catch (error) {
-    runApp(MaterialApp(
+    runApp(const MaterialApp(
         home: Scaffold(
             body: Center(
                 child: Padding(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(24),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Text(
+        Text(
             'Local storage could not open. Retry before using the application.'),
-        const SizedBox(height: 12),
-        FilledButton(onPressed: main, child: const Text('Retry'))
+        SizedBox(height: 12),
+        FilledButton(onPressed: main, child: Text('Retry'))
       ]),
     )))));
   }

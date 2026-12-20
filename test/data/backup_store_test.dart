@@ -76,7 +76,9 @@ void main() {
         .setMockMethodCallHandler(channel, null));
     await tester.pumpWidget(MaterialApp(home: BackupHome(store: preview)));
     await tester.tap(find.text('Restore from backup'));
-    await tester.pumpAndSettle();
+    // The loading indicator remains animated under the confirmation dialog.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Replace current records?'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
@@ -110,7 +112,7 @@ void main() {
 }
 
 class _PreviewBackupStore extends BackupStore {
-  _PreviewBackupStore(Database db) : super.on(db);
+  _PreviewBackupStore(super.db) : super.on();
   int restoreCount = 0;
 
   @override
