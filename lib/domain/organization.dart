@@ -90,10 +90,12 @@ class OrganizationSnapshot {
     void graph(Map<String, List<String>> parents, String kind) {
       for (final entry in parents.entries) {
         for (final parent in entry.value) {
-          if (!parents.containsKey(parent))
+          if (!parents.containsKey(parent)) {
             throw ArgumentError('Unknown $kind parent.');
-          if (_ancestors([parent], parents).contains(entry.key))
+          }
+          if (_ancestors([parent], parents).contains(entry.key)) {
             throw ArgumentError('$kind hierarchy cannot contain a cycle.');
+          }
         }
       }
     }
@@ -105,10 +107,12 @@ class OrganizationSnapshot {
     graph(_categoryParents, 'Category');
     graph(_tagParents, 'Tag');
     for (final a in assignments) {
-      if (a.categoryId != null && !_categoryParents.containsKey(a.categoryId))
+      if (a.categoryId != null && !_categoryParents.containsKey(a.categoryId)) {
         throw ArgumentError('Unknown category.');
-      if (a.tagIds.any((id) => !_tagParents.containsKey(id)))
+      }
+      if (a.tagIds.any((id) => !_tagParents.containsKey(id))) {
         throw ArgumentError('Unknown tag.');
+      }
     }
   }
 }

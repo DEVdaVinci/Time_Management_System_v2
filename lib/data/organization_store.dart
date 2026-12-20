@@ -153,9 +153,10 @@ class OrganizationStore {
             {'id': node.id, 'title': node.title.trim()});
         await db.delete('organization_category_parents',
             where: 'categoryId = ?', whereArgs: [node.id]);
-        if (node.parentId != null)
+        if (node.parentId != null) {
           await db.insert('organization_category_parents',
               {'categoryId': node.id, 'parentId': node.parentId});
+        }
         final data = await _snapshot(db);
         data.validate();
         await _syncTasks(db, data);
@@ -229,9 +230,10 @@ class OrganizationStore {
   Future<void> deleteCategory(String id) => _write((db) async {
         final data = await _snapshot(db);
         if (data.categories.any((c) => c.parentId == id) ||
-            data.assignments.any((a) => a.categoryId == id))
+            data.assignments.any((a) => a.categoryId == id)) {
           throw StateError(
               'Move child categories and assignments before deleting.');
+        }
         await db.delete('organization_category_parents',
             where: 'categoryId = ?', whereArgs: [id]);
         await db.delete('organization_categories',
@@ -240,9 +242,10 @@ class OrganizationStore {
   Future<void> deleteTag(String id) => _write((db) async {
         final data = await _snapshot(db);
         if (data.tags.any((t) => t.parentIds.contains(id)) ||
-            data.assignments.any((a) => a.tagIds.contains(id)))
+            data.assignments.any((a) => a.tagIds.contains(id))) {
           throw StateError(
               'Remove child tag links and assignments before deleting.');
+        }
         await db.delete('organization_tag_parents',
             where: 'tagId = ?', whereArgs: [id]);
         await db.delete('organization_tags', where: 'id = ?', whereArgs: [id]);

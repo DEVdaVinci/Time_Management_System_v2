@@ -41,11 +41,12 @@ class OrganizationFields extends StatelessWidget {
             onTap: () async {
               final chosen = await _tagPicker(
                   context, snapshot.tags, value.tagIds.toSet(), 'Select tags');
-              if (chosen != null)
+              if (chosen != null) {
                 onChanged(OrganizationAssignment(
                     ref: value.ref,
                     categoryId: value.categoryId,
                     tagIds: chosen));
+              }
             }),
       ]);
 }
@@ -106,11 +107,12 @@ class _OrganizationHomeState extends State<OrganizationHome> {
   Future<void> _refresh() async {
     try {
       final next = await widget.store.snapshot();
-      if (mounted)
+      if (mounted) {
         setState(() {
           data = next;
           error = null;
         });
+      }
     } catch (e) {
       if (mounted) setState(() => error = e.toString());
     }
@@ -151,8 +153,9 @@ class _OrganizationHomeState extends State<OrganizationHome> {
                                       .toList(),
                                   parents.toSet(),
                                   'Parent tags');
-                              if (result != null && ctx.mounted)
+                              if (result != null && ctx.mounted) {
                                 update(() => parents = result);
+                              }
                             })
                       else
                         DropdownButtonFormField<String>(
@@ -200,11 +203,12 @@ class _OrganizationHomeState extends State<OrganizationHome> {
                                     }
                                     if (ctx.mounted) Navigator.pop(ctx);
                                   } catch (e) {
-                                    if (ctx.mounted)
+                                    if (ctx.mounted) {
                                       update(() {
                                         issue = e.toString();
                                         saving = false;
                                       });
+                                    }
                                   }
                                 },
                           child: const Text('Save'))
@@ -236,9 +240,10 @@ class _OrganizationHomeState extends State<OrganizationHome> {
       }
       await _refresh();
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
     }
   }
 

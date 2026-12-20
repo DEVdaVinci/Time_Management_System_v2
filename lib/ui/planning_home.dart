@@ -115,13 +115,15 @@ class _PlanningHomeState extends State<PlanningHome> {
       if (widget.initialKind != null && !_openedInitialEditor) {
         _openedInitialEditor = true;
         final item = await _editDefinition(null, widget.initialKind);
-        if (mounted)
+        if (mounted) {
           Navigator.pop(context, item == null ? null : _selectable(item));
+        }
       } else if (widget.initialGoal && !_openedInitialEditor) {
         _openedInitialEditor = true;
         final item = await _editGoal();
-        if (mounted)
+        if (mounted) {
           Navigator.pop(context, item == null ? null : _selectableGoal(item));
+        }
       }
     } catch (error) {
       if (!mounted || generation != _generation) return;
@@ -372,12 +374,13 @@ class _PlanningHomeState extends State<PlanningHome> {
                       if (kind == WorkKind.activity) OrganizationKind.activity
                     },
                     title: 'Select components');
-                if (chosen != null && mounted)
+                if (chosen != null && mounted) {
                   update(() {
                     alternatives.clear();
                     components.addAll(
                         chosen.map((ref) => WorkComponent(childId: ref.id)));
                   });
+                }
               })
         else
           _addChoice(
@@ -409,12 +412,13 @@ class _PlanningHomeState extends State<PlanningHome> {
                           .map((id) => ObjectRef(OrganizationKind.action, id))
                           .toSet(),
                       title: 'Select eligible alternatives');
-                  if (chosen != null && mounted)
+                  if (chosen != null && mounted) {
                     update(() {
                       alternatives
                         ..clear()
                         ..addAll(chosen.map((ref) => ref.id));
                     });
+                  }
                 },
                 child: Text(alternatives.isEmpty
                     ? 'Select alternatives'
@@ -506,7 +510,7 @@ class _PlanningHomeState extends State<PlanningHome> {
                               .map((id) => _selectable(map[id]!).ref)
                               .toSet(),
                           title: 'Select activities and direct actions');
-                      if (chosen != null && mounted)
+                      if (chosen != null && mounted) {
                         update(() {
                           for (final d in definitions) {
                             map[d.id] = d;
@@ -515,6 +519,7 @@ class _PlanningHomeState extends State<PlanningHome> {
                             ..clear()
                             ..addAll(chosen.map((r) => r.id));
                         });
+                      }
                     },
                     child: Text(selectedRoots.isEmpty
                         ? 'Select definitions'
@@ -621,12 +626,13 @@ class _PlanningHomeState extends State<PlanningHome> {
                         if (mounted) await _refresh();
                         return _selectableGoal(goal);
                       });
-                      if (chosen != null && mounted)
+                      if (chosen != null && mounted) {
                         update(() {
                           parents
                             ..clear()
                             ..addAll(chosen.map((ref) => ref.id));
                         });
+                      }
                     },
                     child: Text(parents.isEmpty
                         ? 'Select parent goals'
@@ -658,12 +664,13 @@ class _PlanningHomeState extends State<PlanningHome> {
                           selected: linkedTasks
                               .map((id) => ObjectRef(OrganizationKind.task, id))
                               .toSet());
-                      if (chosen != null && mounted)
+                      if (chosen != null && mounted) {
                         update(() {
                           linkedTasks
                             ..clear()
                             ..addAll(chosen.map((ref) => ref.id));
                         });
+                      }
                     },
                     child: Text(linkedTasks.isEmpty
                         ? 'Select tasks'

@@ -65,8 +65,9 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
     final rows = objects.where((item) {
       if (!kinds.contains(item.ref.kind) ||
           (kind != null && item.ref.kind != kind)) return false;
-      if (category != null && !org.categoryMatches(item.ref, category!))
+      if (category != null && !org.categoryMatches(item.ref, category!)) {
         return false;
+      }
       if (tag != null && !org.tagMatches(item.ref, tag!)) return false;
       final text = '${item.title} ${item.subtitle ?? ''}'.toLowerCase();
       return text.contains(search.trim().toLowerCase());
@@ -156,7 +157,9 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
                               setState(() => creating = true);
                               try {
                                 final item = await widget.onCreate!(kind);
-                                if (!mounted || item == null) return;
+                                if (!context.mounted ||
+                                    !mounted ||
+                                    item == null) return;
                                 if (!widget.multiple) {
                                   Navigator.pop(context, [item.ref]);
                                   return;
