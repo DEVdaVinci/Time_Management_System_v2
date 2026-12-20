@@ -350,25 +350,11 @@ class _PlanningHomeState extends State<PlanningHome> {
           }
           final steps = WorkGraph(definitions)
               .snapshotSteps(selectedRoots, selections: selections);
-          bool requiredLeaf(PilotStep step) {
-            if (!step.required ||
-                steps.any((child) => child.parentId == step.id)) {
-              return false;
-            }
-            var parent = step.parentId;
-            while (parent != null) {
-              final ancestor = steps.firstWhere((item) => item.id == parent);
-              if (!ancestor.required) return false;
-              parent = ancestor.parentId;
-            }
-            return true;
-          }
-
           await widget.pilot.saveTask(PilotTask(
               id: newId(),
               title: title.text.trim(),
               steps: steps,
-              actionCompletion: steps.any(requiredLeaf)));
+              actionCompletion: requiredLeafSteps(steps).isNotEmpty));
         });
     title.dispose();
   }

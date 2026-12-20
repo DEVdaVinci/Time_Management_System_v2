@@ -146,6 +146,22 @@ Future<void> confirmPicker(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('retain a title-only task as a draft', (tester) async {
+    final store = MemoryPilotStore();
+    await pumpShell(tester, store);
+    try {
+      await nav(tester, 'Tasks');
+      await tapVisible(tester, find.text('New task'));
+      await tester.enterText(field('Title'), 'Plan next quarter');
+      await tapVisible(tester, find.text('Save'));
+      expect(store.taskRows.values.single.steps, isEmpty);
+      expect(find.text('Draft · add actions'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await closeShell(tester, store);
+    }
+  });
+
   testWidgets(
       'approved break activity is separate from the retained work target',
       (tester) async {

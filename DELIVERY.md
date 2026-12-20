@@ -48,6 +48,8 @@ For a local release build, supply the four values `storeFile`, `storePassword`, 
 
 Create the app in Play Console using `com.devdavinci.time_management_system`, configure Play App Signing, complete any required onboarding or initial manual release, and grant a dedicated Google Cloud service account access to upload releases for that app's testing tracks. Enable the Google Play Android Developer API and grant the service account `roles/iam.serviceAccountTokenCreator` on itself so the OAuth token action can request a scoped token.
 
+The tested pilot toolchain targets Android API 35. Confirm Play Console's current target SDK and enrollment requirements before enabling uploads. If Play requires a newer target, validate the updated Flutter and Android toolchain before switching the release pipeline.
+
 In the protected GitHub environment add secret `PLAY_SERVICE_ACCOUNT_JSON` with the service account key JSON. Set repository variables `PLAY_SERVICE_ACCOUNT_EMAIL` to its email and `PLAY_PACKAGE_NAME` to the exact app ID. Only after configuring these settings enable `ENABLE_PLAY_INTERNAL=true`.
 
 The optional upload verifies artifact checksums and release metadata, checks version codes against Play, and uses a single Play edit to upload the bundle and set the internal track to a completed release. It checks current `main` again before committing the edit. No other track is modified. If a step fails before commit, the previous published distribution remains in place. The signed downloadable artifacts are already staged even if Play upload fails.

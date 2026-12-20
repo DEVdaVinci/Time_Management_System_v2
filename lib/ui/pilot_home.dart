@@ -673,11 +673,13 @@ class _PilotHomeState extends State<PilotHome> {
                   : (value) => _perform(() => _store
                       .saveTask(_copyTask(task, completed: value ?? false)))),
           title: Text(task.title),
-          subtitle: task.dueAt != null
-              ? Text('Due ${_date(task.dueAt!)}')
-              : task.purpose.isNotEmpty
-                  ? Text(task.purpose)
-                  : null,
+          subtitle: task.steps.isEmpty && !task.completed
+              ? const Text('Draft · add actions')
+              : task.dueAt != null
+                  ? Text('Due ${_date(task.dueAt!)}')
+                  : task.purpose.isNotEmpty
+                      ? Text(task.purpose)
+                      : null,
           onTap: () => _editTask(task: task),
           trailing: PopupMenuButton<String>(
             onSelected: (option) {
@@ -771,10 +773,9 @@ class _PilotHomeState extends State<PilotHome> {
                         onPressed: () => Navigator.pop(context, false),
                         child: const Text('Cancel')),
                     FilledButton(
-                        onPressed:
-                            automatic && !steps.any((step) => step.required)
-                                ? null
-                                : () => Navigator.pop(context, true),
+                        onPressed: automatic && requiredLeafSteps(steps).isEmpty
+                            ? null
+                            : () => Navigator.pop(context, true),
                         child: const Text('Save')),
                   ],
                 )));
@@ -800,11 +801,6 @@ class _PilotHomeState extends State<PilotHome> {
         },
         requiredField: 'Title');
     if (fields == null || !mounted) return;
-    if (task == null && (fields['Action to perform']?.isEmpty ?? true)) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Specify a concrete action for the task.')));
-      return;
-    }
     final id = task?.id ?? newId();
     final priority = int.tryParse(fields['Priority (0–3)']!);
     final dueText = fields['Due date (YYYY-MM-DD, optional)']!;
@@ -837,7 +833,10 @@ class _PilotHomeState extends State<PilotHome> {
               .toList(),
           actionCompletion: task?.actionCompletion ?? false,
           steps: task?.steps ??
-              [PilotStep(id: newId(), title: fields['Action to perform']!)]);
+              [
+                if (fields['Action to perform']!.isNotEmpty)
+                  PilotStep(id: newId(), title: fields['Action to perform']!)
+              ]);
       if (capture == null) {
         await _store.saveTask(next);
       } else {
@@ -1367,8 +1366,9 @@ class _PilotHomeState extends State<PilotHome> {
                       if (id != null &&
                           (activity.text.trim().isEmpty ||
                               (prior != null &&
-                                  activity.text == _title(prior))))
+                                  activity.text == _title(prior)))) {
                         activity.text = _title(id);
+                      }
                     }),
                   ),
                   TextField(
@@ -1380,6 +1380,7 @@ class _PilotHomeState extends State<PilotHome> {
                       decoration: const InputDecoration(labelText: 'Notes')),
                   DropdownButtonFormField<String>(
                     value: mode,
+                    isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Timing'),
                     items: const [
                       'Exact',
@@ -1387,7 +1388,9 @@ class _PilotHomeState extends State<PilotHome> {
                       'Duration + start',
                       'Duration + end'
                     ]
-                        .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+                        .map((v) => DropdownMenuItem(
+                            value: v,
+                            child: Text(v, overflow: TextOverflow.ellipsis)))
                         .toList(),
                     onChanged: (value) => local(() {
                       mode = value!;
@@ -1481,8 +1484,10 @@ class _PilotHomeState extends State<PilotHome> {
         }
       }
     }
+    final resolvedStart = start;
+    final resolvedEnd = end;
     try {
-      validateInterval(start, end,
+      validateInterval(resolvedStart, resolvedEnd,
           latestStart: latestStart,
           latestEnd: latestEnd,
           fixedSeconds: fixedSeconds);
@@ -1497,8 +1502,8 @@ class _PilotHomeState extends State<PilotHome> {
         taskId: id,
         title: title,
         notes: memo,
-        start: start,
-        end: end,
+        start: resolvedStart,
+        end: resolvedEnd,
         latestStart: latestStart,
         latestEnd: latestEnd,
         fixedDurationSeconds: fixedSeconds,

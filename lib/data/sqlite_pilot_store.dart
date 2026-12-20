@@ -142,10 +142,7 @@ class SQLitePilotStore implements PilotStore {
         parent = task.steps.firstWhere((item) => item.id == parent).parentId;
       }
     }
-    if (task.actionCompletion &&
-        !task.steps.any((step) =>
-            step.required &&
-            !task.steps.any((child) => child.parentId == step.id))) {
+    if (task.actionCompletion && requiredLeafSteps(task.steps).isEmpty) {
       throw ArgumentError('Action-based completion needs a required step.');
     }
     return {

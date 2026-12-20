@@ -364,8 +364,9 @@ class _ReviewHomeState extends State<ReviewHome> {
       }
       saved = true;
     });
-    if (mounted && saved && actionBlock != null && revise)
+    if (mounted && saved && actionBlock != null && revise) {
       await _reviseBlock(actionBlock!);
+    }
     reason.dispose();
   }
 
@@ -448,13 +449,15 @@ class _ReviewHomeState extends State<ReviewHome> {
           allowedCategories: block.allowedCategories,
           unrestricted: block.unrestricted,
           zoneId: zone));
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Schedule updated.')));
+      }
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Could not revise schedule: $error')));
+      }
     }
   }
 

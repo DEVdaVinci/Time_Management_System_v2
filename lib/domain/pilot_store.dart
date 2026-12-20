@@ -50,6 +50,20 @@ class PilotStep {
       parentId: r['parentId'] as String?);
 }
 
+Iterable<PilotStep> requiredLeafSteps(List<PilotStep> steps) =>
+    steps.where((step) {
+      if (!step.required || steps.any((child) => child.parentId == step.id)) {
+        return false;
+      }
+      var parent = step.parentId;
+      while (parent != null) {
+        final ancestor = steps.firstWhere((item) => item.id == parent);
+        if (!ancestor.required) return false;
+        parent = ancestor.parentId;
+      }
+      return true;
+    });
+
 class PilotTask {
   const PilotTask(
       {required this.id,
@@ -73,18 +87,7 @@ class PilotTask {
 
   bool get effectiveCompleted {
     if (!actionCompletion) return completed;
-    final requiredLeaves = steps.where((step) {
-      if (!step.required || steps.any((child) => child.parentId == step.id)) {
-        return false;
-      }
-      var parent = step.parentId;
-      while (parent != null) {
-        final ancestor = steps.firstWhere((item) => item.id == parent);
-        if (!ancestor.required) return false;
-        parent = ancestor.parentId;
-      }
-      return true;
-    }).toList();
+    final requiredLeaves = requiredLeafSteps(steps).toList();
     return requiredLeaves.isNotEmpty &&
         requiredLeaves.every((step) => step.completed);
   }
