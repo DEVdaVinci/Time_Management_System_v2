@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../domain/pilot_store.dart';
-import '../domain/planning.dart';
 import '../domain/review.dart';
 import 'planning_store.dart';
 
@@ -45,8 +44,9 @@ class ReviewStore {
           .toList();
   Future<void> saveSample(StateSample sample) async {
     for (final v in [sample.physical, sample.mental, sample.stress]) {
-      if (v != null && (v < 0 || v > 10))
+      if (v != null && (v < 0 || v > 10)) {
         throw ArgumentError('Ratings must be between 0 and 10.');
+      }
     }
     await _db.insert(
         'state_samples',
@@ -112,6 +112,7 @@ class ReviewStore {
 
   Future<void> markReviewed(LogAssessment old,
       {Adherence? override,
+      bool clearOverride = false,
       String reason = '',
       Map<String, Contribution>? goalOverrides}) async {
     final updated = LogAssessment(
@@ -120,7 +121,7 @@ class ReviewStore {
         createdAt: old.createdAt,
         segments: old.segments,
         reviewed: true,
-        override: override ?? old.override,
+        override: clearOverride ? null : override ?? old.override,
         reason: reason,
         goalOverrides: goalOverrides ?? old.goalOverrides);
     final count = await _db.update(

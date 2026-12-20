@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import '../data/template_store.dart';
-import '../domain/pilot_store.dart';
+import '../domain/pilot_store.dart' hide Row;
 import '../domain/templates.dart';
 
 class TemplateHome extends StatefulWidget {
@@ -29,7 +29,7 @@ class _TemplateHomeState extends State<TemplateHome> {
       final b = await widget.store.rules();
       final c = await widget.pilot.tasks();
       final d = await widget.pilot.blocks();
-      if (mounted)
+      if (mounted) {
         setState(() {
           templates = a;
           rules = b;
@@ -37,6 +37,7 @@ class _TemplateHomeState extends State<TemplateHome> {
           blocks = d;
           loading = false;
         });
+      }
     } catch (error) {
       if (mounted) {
         setState(() => loading = false);
@@ -139,12 +140,13 @@ class _TemplateHomeState extends State<TemplateHome> {
         context,
         MaterialPageRoute(
             builder: (_) => _RepeatEditor(original: original, tasks: tasks)));
-    if (result != null)
+    if (result != null) {
       await _run(() async {
         await widget.store.saveRule(result);
         await widget.store.materializeRecurrences(
             DateTime.now(), addLocalDays(DateTime.now(), 90));
       });
+    }
   }
 
   Future<void> _occurrences(RepeatRule rule) async {
@@ -360,8 +362,9 @@ class _TemplateEditorState extends State<_TemplateEditor> {
                         child: const Text('Save'))
                   ],
                 )));
-    if (value != null && mounted)
+    if (value != null && mounted) {
       setState(() => index == null ? slots.add(value) : slots[index] = value);
+    }
   }
 }
 

@@ -2,10 +2,24 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../domain/pilot_store.dart';
+import 'planning_store.dart';
+import 'template_store.dart';
+import 'alarm_settings_store.dart';
+import 'review_store.dart';
+import 'voice_preferences_store.dart';
+import 'backup_store.dart';
 
 class SQLitePilotStore implements PilotStore {
   SQLitePilotStore._(this._db);
   final Database _db;
+  late final planning = PlanningStore.on(_db);
+  late final review = ReviewStore.on(_db);
+  late final voicePreferences = VoicePreferencesStore.on(_db);
+  late final backup = BackupStore.on(_db, onRestored: () => _updates.add(null));
+  late final alarms =
+      AlarmSettingsStore.on(_db, onChanged: () => _updates.add(null));
+  late final templates =
+      TemplateStore.on(_db, onChanged: () => _updates.add(null));
   final _updates = StreamController<void>.broadcast();
   @override
   Stream<void> get changes => _updates.stream;
@@ -13,18 +27,34 @@ class SQLitePilotStore implements PilotStore {
   static Future<SQLitePilotStore> open({String? path}) async {
     final db = await openDatabase(
       path ?? '${await getDatabasesPath()}/pilot.sqlite',
-      version: 1,
+      version: 5,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, _) async {
         for (final statement in _schema) {
           await db.execute(statement);
         }
+        await PlanningStore.createSchema(db);
+        await TemplateStore.createSchema(db);
+        await ReviewStore.createSchema(db);
+        await AlarmSettingsStore.createSchema(db);
+        await VoicePreferencesStore.createSchema(db);
+      },
+      onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 2) await PlanningStore.createSchema(db);
+        if (oldVersion < 3) await TemplateStore.createSchema(db);
+        if (oldVersion < 4) {
+          await ReviewStore.createSchema(db);
+          await AlarmSettingsStore.createSchema(db);
+        }
+        if (oldVersion < 5) await VoicePreferencesStore.createSchema(db);
       },
     );
     return SQLitePilotStore._(db);
   }
 
   Future<void> close() async {
+    await planning.close();
+    await review.close();
     await _db.close();
     await _updates.close();
   }
@@ -83,8 +113,9 @@ class SQLitePilotStore implements PilotStore {
   Row _taskRow(PilotTask task) {
     _title(task.title);
     final ids = task.steps.map((step) => step.id).toSet();
-    if (ids.length != task.steps.length)
+    if (ids.length != task.steps.length) {
       throw ArgumentError('Duplicate step IDs.');
+    }
     for (final step in task.steps) {
       _title(step.title);
       final seen = {step.id};
@@ -218,8 +249,9 @@ class SQLitePilotStore implements PilotStore {
   @override
   Future<void> startSession(PilotSession item) {
     _validateSession(item);
-    if (item.endedAt != null)
+    if (item.endedAt != null) {
       throw ArgumentError('A new session must be open.');
+    }
     return _write((db) async {
       final existing =
           await db.query('sessions', where: 'id = ?', whereArgs: [item.id]);
@@ -248,8 +280,9 @@ class SQLitePilotStore implements PilotStore {
         final active = await db.query('sessions', where: 'endedAt IS NULL');
         if (active.isEmpty) return;
         final item = PilotSession.fromRow(active.single);
-        if (at.isBefore(item.startedAt))
+        if (at.isBefore(item.startedAt)) {
           throw ArgumentError('Stop cannot precede start.');
+        }
         await db.update('sessions', {'endedAt': stamp(at)},
             where: 'id = ?', whereArgs: [item.id]);
       });

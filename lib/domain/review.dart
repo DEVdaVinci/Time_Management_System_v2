@@ -189,8 +189,9 @@ List<ReviewSegment> assessLog(PilotLog log,
     log.end.millisecondsSinceEpoch
   };
   void boundary(DateTime at) {
-    if (at.isAfter(log.start) && at.isBefore(log.end))
+    if (at.isAfter(log.start) && at.isBefore(log.end)) {
       boundaries.add(stamp(at));
+    }
   }
 
   for (final b in relevant) {

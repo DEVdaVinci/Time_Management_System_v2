@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../data/planning_store.dart';
 import '../data/review_store.dart';
-import '../domain/pilot_store.dart';
+import '../domain/pilot_store.dart' hide Row;
 import '../domain/planning.dart';
 import '../domain/review.dart';
 
@@ -241,6 +241,7 @@ class _ReviewHomeState extends State<ReviewHome> {
       }
       await widget.store.markReviewed(review,
           override: override,
+          clearOverride: override == null,
           reason: reason.text.trim(),
           goalOverrides: goalOverrides);
     });
@@ -316,8 +317,9 @@ class _ReviewHomeState extends State<ReviewHome> {
     int? value(TextEditingController c) {
       if (c.text.trim().isEmpty) return null;
       final result = int.tryParse(c.text);
-      if (result == null || result < 0 || result > 10)
+      if (result == null || result < 0 || result > 10) {
         throw ArgumentError('Use whole numbers between 0 and 10.');
+      }
       return result;
     }
 
@@ -344,8 +346,9 @@ class _ReviewHomeState extends State<ReviewHome> {
           m == null &&
           s == null &&
           reason.text.trim().isEmpty &&
-          notes.text.trim().isEmpty)
+          notes.text.trim().isEmpty) {
         throw ArgumentError('Enter at least one observation.');
+      }
       await widget.store.saveSample(StateSample(
           id: id,
           at: at,
@@ -400,14 +403,16 @@ class _ReviewHomeState extends State<ReviewHome> {
                                 });
                                 try {
                                   await save();
-                                  if (dialogContext.mounted)
+                                  if (dialogContext.mounted) {
                                     Navigator.pop(dialogContext);
+                                  }
                                 } catch (e) {
-                                  if (dialogContext.mounted)
+                                  if (dialogContext.mounted) {
                                     update(() {
                                       saving = false;
                                       error = e.toString();
                                     });
+                                  }
                                 }
                               },
                         child: const Text('Save'))

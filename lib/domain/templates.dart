@@ -187,12 +187,14 @@ TemplatePreview previewTemplate(RoutineTemplate template, DateTime date,
     if (slot.minutes <= 0 ||
         slot.relativeMinutes < 0 ||
         (slot.fixedMinute != null &&
-            (slot.fixedMinute! < 0 || slot.fixedMinute! >= 1440)))
+            (slot.fixedMinute! < 0 || slot.fixedMinute! >= 1440))) {
       throw ArgumentError('Invalid slot timing');
+    }
     final taskId = selections[id];
     if (taskId == null) {
-      if (slot.required)
+      if (slot.required) {
         throw StateError('Select a task for each required slot.');
+      }
       continue;
     }
     if (!tasks.any((task) => task.id == taskId && slot.accepts(task))) {

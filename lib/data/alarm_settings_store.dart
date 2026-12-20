@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../domain/alarm_settings.dart';
-import '../domain/pilot_store.dart';
 
 class AlarmSettingsStore {
   AlarmSettingsStore.on(this._db, {this.onChanged});
@@ -44,8 +43,9 @@ class AlarmSettingsStore {
 
   Future<void> saveQuestions(List<CheckInQuestion> questions) async {
     if (questions.map((q) => q.id).toSet().length != questions.length ||
-        questions.any((q) => q.prompt.trim().isEmpty))
+        questions.any((q) => q.prompt.trim().isEmpty)) {
       throw ArgumentError('Invalid check-in questions');
+    }
     await _db.insert(
         'checkin_settings',
         {
@@ -69,29 +69,86 @@ class AlarmSettingsStore {
   }
 
   Future<void> saveDraft(ConfigurableCheckIn draft) async {
-    await _db.insert('configurable_checkins',
-        {'id': draft.id, 'payload': jsonEncode(draft.toRow())},
-        conflictAlgorithm: ConflictAlgorithm.replace);
+    if (draft.submitted) throw StateError('Use submit to complete a check-in.');
+    await _db.transaction((tx) async {
+      final existing = await _readCheckIn(tx, draft.id);
+      if (existing?.submitted == true) {
+        throw StateError('A submitted check-in cannot be saved as a draft.');
+      }
+      await tx.insert('configurable_checkins',
+          {'id': draft.id, 'payload': jsonEncode(draft.toRow())},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    });
   }
 
   Future<void> discardDraft(String id) async {
-    await _db.delete('configurable_checkins', where: 'id=?', whereArgs: [id]);
+    await _db.transaction((tx) async {
+      final existing = await _readCheckIn(tx, id);
+      if (existing?.submitted == true) {
+        throw StateError(
+            'A submitted check-in cannot be discarded as a draft.');
+      }
+      await tx.delete('configurable_checkins', where: 'id=?', whereArgs: [id]);
+    });
+  }
+
+  Future<ConfigurableCheckIn?> _readCheckIn(
+      DatabaseExecutor db, String id) async {
+    final rows =
+        await db.query('configurable_checkins', where: 'id=?', whereArgs: [id]);
+    if (rows.isEmpty) return null;
+    return ConfigurableCheckIn.fromRow(
+        (jsonDecode(rows.single['payload'] as String) as Map)
+            .cast<String, Object?>());
+  }
+
+  void _validateAnswers(ConfigurableCheckIn draft) {
+    if (draft.questions.map((q) => q.id).toSet().length !=
+        draft.questions.length) {
+      throw ArgumentError('Question IDs must be unique.');
+    }
+    for (final question in draft.questions) {
+      final answer = (draft.answers[question.id] ?? '').trim();
+      if (!question.enabled || answer.isEmpty) continue;
+      if (question.type == QuestionType.scale ||
+          [QuestionRole.physical, QuestionRole.mental, QuestionRole.stress]
+              .contains(question.role)) {
+        final value = int.tryParse(answer);
+        if (value == null || value < 0 || value > 10) {
+          throw ArgumentError(
+              'Ratings must be whole numbers between 0 and 10.');
+        }
+      }
+      if (question.type == QuestionType.yesNo &&
+          !['yes', 'no'].contains(answer.toLowerCase())) {
+        throw ArgumentError('Answer yes or no.');
+      }
+    }
   }
 
   Future<void> submit(ConfigurableCheckIn draft) async {
-    final pilot = draft.toPilot();
-    final submitted = ConfigurableCheckIn(
-        id: draft.id,
-        startedAt: draft.startedAt,
-        answers: draft.answers,
-        questions: draft.questions,
-        submitted: true);
     await _db.transaction((tx) async {
+      final existing = await _readCheckIn(tx, draft.id);
+      if (existing?.submitted == true) {
+        return;
+      }
+      _validateAnswers(draft);
+      final pilot = draft.toPilot();
+      final submitted = ConfigurableCheckIn(
+          id: draft.id,
+          startedAt: draft.startedAt,
+          answers: draft.answers,
+          questions: draft.questions,
+          submitted: true);
+      // A different kind of check-in may already own this stable identity.
+      if ((await tx.query('checkins', where: 'id=?', whereArgs: [draft.id]))
+          .isNotEmpty) {
+        throw StateError('Check-in ID is already in use.');
+      }
       await tx.insert('configurable_checkins',
           {'id': draft.id, 'payload': jsonEncode(submitted.toRow())},
           conflictAlgorithm: ConflictAlgorithm.replace);
-      await tx.insert('checkins', pilot.toRow(),
-          conflictAlgorithm: ConflictAlgorithm.replace);
+      await tx.insert('checkins', pilot.toRow());
     });
     onChanged?.call();
   }

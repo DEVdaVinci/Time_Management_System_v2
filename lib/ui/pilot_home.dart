@@ -2,15 +2,32 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../domain/pilot_store.dart';
+import '../domain/pilot_store.dart' hide Row;
 import 'calendar_grid.dart';
 
 /// The daily-use shell. Every screen reads the same persisted store.
 class PilotHome extends StatefulWidget {
-  const PilotHome({super.key, required this.store, this.onVoice});
+  const PilotHome(
+      {super.key,
+      required this.store,
+      this.onVoice,
+      this.onPlan,
+      this.onTemplates,
+      this.onDeviceSettings,
+      this.onReview,
+      this.onAlarms,
+      this.onCheckIn,
+      this.onBackup});
 
   final PilotStore store;
   final VoidCallback? onVoice;
+  final VoidCallback? onPlan;
+  final VoidCallback? onTemplates;
+  final VoidCallback? onDeviceSettings;
+  final VoidCallback? onReview;
+  final VoidCallback? onAlarms;
+  final VoidCallback? onCheckIn;
+  final VoidCallback? onBackup;
 
   @override
   State<PilotHome> createState() => _PilotHomeState();
@@ -148,6 +165,16 @@ class _PilotHomeState extends State<PilotHome> {
       appBar: AppBar(
         title: Text(titles[_index]),
         actions: [
+          if (widget.onPlan != null)
+            IconButton(
+                tooltip: 'Life plan and goals',
+                onPressed: widget.onPlan,
+                icon: const Icon(Icons.flag_outlined)),
+          if (widget.onTemplates != null && _index == 2)
+            IconButton(
+                tooltip: 'Schedule templates',
+                onPressed: widget.onTemplates,
+                icon: const Icon(Icons.dashboard_customize_outlined)),
           IconButton(
             tooltip: 'Voice',
             onPressed: widget.onVoice ?? () => _showSettings(),
@@ -316,7 +343,7 @@ class _PilotHomeState extends State<PilotHome> {
             icon: const Icon(Icons.bookmark_add_outlined),
             label: const Text('Save for later')),
         OutlinedButton.icon(
-            onPressed: _checkIn,
+            onPressed: widget.onCheckIn ?? _checkIn,
             icon: const Icon(Icons.fact_check_outlined),
             label: const Text('Check in')),
       ]),
@@ -415,8 +442,9 @@ class _PilotHomeState extends State<PilotHome> {
     bool dueMatches(PilotTask task) {
       final due = task.dueAt;
       if (_dueFilter == 'No deadline') return due == null;
-      if (_dueFilter == 'Overdue')
+      if (_dueFilter == 'Overdue') {
         return due != null && due.isBefore(DateTime.now());
+      }
       if (_dueFilter == 'Next 7 days') {
         return due != null &&
             !due.isBefore(today) &&
@@ -436,10 +464,12 @@ class _PilotHomeState extends State<PilotHome> {
             task.title.toLowerCase().contains(_search.toLowerCase()))
         .toList();
     tasks.sort((a, b) {
-      if (a.effectiveCompleted != b.effectiveCompleted)
+      if (a.effectiveCompleted != b.effectiveCompleted) {
         return a.effectiveCompleted ? 1 : -1;
-      if (_taskSort == 'Title')
+      }
+      if (_taskSort == 'Title') {
         return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      }
       if (_taskSort == 'Priority') return b.priority.compareTo(a.priority);
       return (a.dueAt ?? DateTime(9999)).compareTo(b.dueAt ?? DateTime(9999));
     });
@@ -469,12 +499,13 @@ class _PilotHomeState extends State<PilotHome> {
               trailing: PopupMenuButton<String>(
                 onSelected: (choice) {
                   if (choice == 'convert') _editTask(capture: capture);
-                  if (choice == 'dismiss')
+                  if (choice == 'dismiss') {
                     _perform(() => _store.saveCapture(PilotCapture(
                         id: capture.id,
                         title: capture.title,
                         createdAt: capture.createdAt,
                         dismissed: true)));
+                  }
                 },
                 itemBuilder: (_) => const [
                   PopupMenuItem(value: 'convert', child: Text('Create task')),
@@ -562,8 +593,9 @@ class _PilotHomeState extends State<PilotHome> {
                         onPressed: () => Navigator.pop(context, value),
                         child: Text(value))),
                   ]));
-          if (result != null && mounted)
+          if (result != null && mounted) {
             onChanged(result.isEmpty ? null : result);
+          }
         });
   }
 
@@ -586,9 +618,10 @@ class _PilotHomeState extends State<PilotHome> {
             onSelected: (option) {
               if (option == 'schedule') _editBlock(taskId: task.id);
               if (option == 'log') _editLog(taskId: task.id);
-              if (option == 'archive')
+              if (option == 'archive') {
                 _perform(
                     () => _store.saveTask(_copyTask(task, archived: true)));
+              }
               if (option == 'steps') _showSteps(task);
             },
             itemBuilder: (_) => const [
@@ -662,9 +695,10 @@ class _PilotHomeState extends State<PilotHome> {
                               final fields = await _editFields(
                                   'Add action', {'Action': ''},
                                   requiredField: 'Action');
-                              if (fields != null)
+                              if (fields != null) {
                                 local(() => steps.add(PilotStep(
                                     id: newId(), title: fields['Action']!)));
+                              }
                             }),
                       ]))),
                   actions: [
@@ -679,9 +713,10 @@ class _PilotHomeState extends State<PilotHome> {
                         child: const Text('Save')),
                   ],
                 )));
-    if (save == true && mounted)
+    if (save == true && mounted) {
       await _perform(() => _store.saveTask(
           _copyTask(task, steps: steps, actionCompletion: automatic)));
+    }
   }
 
   Future<void> _editTask({PilotTask? task, PilotCapture? capture}) async {
@@ -1016,8 +1051,9 @@ class _PilotHomeState extends State<PilotHome> {
             trailing: const Icon(Icons.chevron_right),
           ))),
       _heading('Check-ins',
-          action:
-              TextButton(onPressed: _checkIn, child: const Text('Check in'))),
+          action: TextButton(
+              onPressed: widget.onCheckIn ?? _checkIn,
+              child: const Text('Check in'))),
       ..._checkIns
           .where((checkIn) => _day(checkIn.createdAt) == _day(_logDate))
           .map((checkIn) => ListTile(
@@ -1101,6 +1137,11 @@ class _PilotHomeState extends State<PilotHome> {
               body: ListView(padding: const EdgeInsets.all(20), children: [
                 Text('Device features',
                     style: Theme.of(context).textTheme.titleLarge),
+                if (widget.onDeviceSettings != null)
+                  ListTile(
+                      title: const Text('Alarm and microphone permissions'),
+                      leading: const Icon(Icons.shield_outlined),
+                      onTap: widget.onDeviceSettings),
                 ListTile(
                     leading: const Icon(Icons.mic_none),
                     title: const Text('Voice interaction'),
@@ -1109,6 +1150,21 @@ class _PilotHomeState extends State<PilotHome> {
                         : 'Open voice controls from Today.')),
                 Text('Reminders',
                     style: Theme.of(context).textTheme.titleLarge),
+                if (widget.onAlarms != null)
+                  ListTile(
+                      leading: const Icon(Icons.alarm),
+                      title: const Text('Alarm and check-in presets'),
+                      onTap: widget.onAlarms),
+                if (widget.onReview != null)
+                  ListTile(
+                      leading: const Icon(Icons.insights),
+                      title: const Text('Daily review and break list'),
+                      onTap: widget.onReview),
+                if (widget.onBackup != null)
+                  ListTile(
+                      leading: const Icon(Icons.backup_outlined),
+                      title: const Text('Backup and restore'),
+                      onTap: widget.onBackup),
                 ListTile(
                     leading: const Icon(Icons.add_alarm),
                     title: const Text('New reminder'),

@@ -81,8 +81,9 @@ class AlarmRule {
         (fractionPercent < 1 || fractionPercent > 100)) {
       throw ArgumentError('Percentage must be 1–100');
     }
-    if (eventMode != 'break' && eventMode != 'active')
+    if (eventMode != 'break' && eventMode != 'active') {
       throw ArgumentError('Unknown event');
+    }
   }
 }
 

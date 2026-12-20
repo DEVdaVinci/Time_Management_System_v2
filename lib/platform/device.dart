@@ -16,11 +16,19 @@ class DeviceServices {
       _channel.invokeMethod('requestNotifications');
   Future<void> requestExactAlarms() => _channel.invokeMethod('requestExact');
 
-  Future<bool> scheduleCue(int id, DateTime time, String message) async {
+  Future<bool> scheduleCue(int id, DateTime time, String message,
+      {String sound = 'default',
+      bool spoken = false,
+      int priority = 1,
+      Duration? repeat}) async {
     return await _channel.invokeMethod<bool>('schedule', {
           'id': id,
           'at': time.millisecondsSinceEpoch,
           'message': message,
+          'sound': sound,
+          'spoken': spoken,
+          'priority': priority,
+          'repeatMillis': repeat?.inMilliseconds ?? 0,
         }) ??
         false;
   }

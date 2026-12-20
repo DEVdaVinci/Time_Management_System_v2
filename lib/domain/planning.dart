@@ -109,8 +109,9 @@ class WorkGraph {
     final result = <PilotStep>[];
     Set<String> add(String id, String? parentId, bool required) {
       final item = items[id] ?? (throw ArgumentError('Unknown definition.'));
-      if (item.archived)
+      if (item.archived) {
         throw ArgumentError('An archived definition cannot be scheduled.');
+      }
       final stepId = newId();
       if (item.alternatives.isNotEmpty) {
         final choice = selections[id];
@@ -334,8 +335,9 @@ class GoalGraph {
         final measurements = [...criterion.observations]
           ..sort((a, b) => a.at.compareTo(b.at));
         final target = criterion.target;
-        if (target == null || measurements.isEmpty)
+        if (target == null || measurements.isEmpty) {
           return const CriterionResult();
+        }
         final value = measurements.last.value;
         final met = switch (criterion.comparison) {
           Comparison.atLeast => value >= target,
@@ -358,8 +360,9 @@ class GoalGraph {
           final goal = goals[id]!;
           final childrenList = children(id).toList();
           taskIds.addAll(goal.taskIds);
-          if (childrenList.isEmpty && goal.taskIds.isEmpty)
+          if (childrenList.isEmpty && goal.taskIds.isEmpty) {
             terminalGoals.add(id);
+          }
           for (final child in childrenList) {
             expand(child.id);
           }
@@ -383,8 +386,9 @@ class GoalGraph {
 
   bool isComplete(Goal goal) {
     if (goal.criteria.isEmpty) return goal.completed;
-    if (goal.criteria.any((c) => c.kind == CriterionKind.continuous))
+    if (goal.criteria.any((c) => c.kind == CriterionKind.continuous)) {
       return false;
+    }
     final required = goal.criteria.where((c) => c.required).toList();
     return required.isNotEmpty && required.every((c) => result(c).met == true);
   }
@@ -545,8 +549,9 @@ FocusResult resolveFocus(
         definition(child.childId);
       }
       for (final task in goals.tasks.values) {
-        if (task.steps.any((s) => s.sourceId == id))
+        if (task.steps.any((s) => s.sourceId == id)) {
           keys.add('task:${task.id}');
+        }
       }
     }
 

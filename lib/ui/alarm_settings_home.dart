@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../data/alarm_settings_store.dart';
 import '../domain/alarm_settings.dart';
-import '../domain/pilot_store.dart';
+import '../domain/pilot_store.dart' hide Row;
 
 class AlarmSettingsHome extends StatefulWidget {
   const AlarmSettingsHome({super.key, required this.store});
@@ -24,12 +24,13 @@ class _AlarmSettingsHomeState extends State<AlarmSettingsHome> {
     try {
       final a = await widget.store.rules();
       final b = await widget.store.questions();
-      if (mounted)
+      if (mounted) {
         setState(() {
           rules = a;
           questions = b;
           loading = false;
         });
+      }
     } catch (e) {
       if (mounted) {
         setState(() => loading = false);
@@ -337,9 +338,10 @@ class _AlarmEditorState extends State<_AlarmEditor> {
     if (date == null || !mounted) return;
     final value = await showTimePicker(
         context: context, initialTime: TimeOfDay.fromDateTime(anchor));
-    if (value != null && mounted)
+    if (value != null && mounted) {
       setState(() => anchor =
           DateTime(date.year, date.month, date.day, value.hour, value.minute));
+    }
   }
 
   void _save() {
@@ -367,9 +369,10 @@ class _AlarmEditorState extends State<_AlarmEditor> {
 
 class ConfigurableCheckInHome extends StatefulWidget {
   const ConfigurableCheckInHome(
-      {super.key, required this.store, required this.pilot});
+      {super.key, required this.store, required this.pilot, this.hasDeviation});
   final AlarmSettingsStore store;
   final PilotStore pilot;
+  final Future<bool> Function()? hasDeviation;
   @override
   State<ConfigurableCheckInHome> createState() =>
       _ConfigurableCheckInHomeState();
@@ -396,8 +399,10 @@ class _ConfigurableCheckInHomeState extends State<ConfigurableCheckInHome> {
         final since = submitted.isEmpty
             ? DateTime.now().subtract(const Duration(hours: 1))
             : submitted.first.createdAt;
-        final deviated = detectedDeviation(
-            await widget.pilot.logs(), await widget.pilot.blocks(), since);
+        final deviated = widget.hasDeviation != null
+            ? await widget.hasDeviation!()
+            : detectedDeviation(
+                await widget.pilot.logs(), await widget.pilot.blocks(), since);
         final enabled = (await widget.store.questions())
             .where((q) =>
                 q.enabled && (q.role != QuestionRole.deviation || deviated))
@@ -436,11 +441,12 @@ class _ConfigurableCheckInHomeState extends State<ConfigurableCheckInHome> {
       await widget.store.submit(draft!);
       if (mounted) Navigator.pop(context);
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           error = e.toString();
           saving = false;
         });
+      }
     }
   }
 
@@ -475,7 +481,7 @@ class _ConfigurableCheckInHomeState extends State<ConfigurableCheckInHome> {
                         if (answer == true) {
                           await _tail;
                           await widget.store.discardDraft(item.id);
-                          if (mounted) Navigator.pop(context);
+                          if (context.mounted) Navigator.pop(context);
                         }
                       }),
         ]),

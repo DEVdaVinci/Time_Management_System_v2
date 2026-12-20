@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../domain/pilot_store.dart';
+import '../domain/pilot_store.dart' hide Row;
 
 DateTime _day(DateTime date) => DateTime(date.year, date.month, date.day);
 DateTime _next(DateTime date) => DateTime(date.year, date.month, date.day + 1);

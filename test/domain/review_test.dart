@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import '../../lib/domain/pilot_store.dart';
-import '../../lib/domain/planning.dart';
-import '../../lib/domain/review.dart';
+import 'package:time_management_system/domain/pilot_store.dart';
+import 'package:time_management_system/domain/planning.dart';
+import 'package:time_management_system/domain/review.dart';
 
 void main() {
   final start = DateTime(2026, 12, 19, 9),

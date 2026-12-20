@@ -10,7 +10,7 @@ ARG ANDROID_TOOLS_SHA256=4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash ca-certificates curl file git unzip xz-utils zip \
-    openjdk-17-jdk-headless libglu1-mesa libgtk-3-0t64 \
+    openjdk-17-jdk-headless libglu1-mesa libgtk-3-0t64 libsqlite3-0 \
     && rm -rf /var/lib/apt/lists/*
 
 ENV ANDROID_HOME=/opt/android-sdk

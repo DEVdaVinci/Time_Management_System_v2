@@ -1,12 +1,26 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import '../domain/pilot_store.dart';
+import '../domain/pilot_store.dart' hide Row;
+import '../domain/voice_commands.dart';
+import '../data/alarm_settings_store.dart';
+import '../data/voice_preferences_store.dart';
 import 'device.dart';
 
 class VoicePanel extends StatefulWidget {
-  const VoicePanel({required this.store, required this.device, super.key});
+  const VoicePanel(
+      {required this.store,
+      required this.device,
+      this.alarmSettings,
+      this.hasDeviation,
+      this.preferences,
+      this.onFinishByHand,
+      super.key});
   final PilotStore store;
   final DeviceServices device;
+  final AlarmSettingsStore? alarmSettings;
+  final Future<bool> Function()? hasDeviation;
+  final VoicePreferencesStore? preferences;
+  final VoidCallback? onFinishByHand;
 
   @override
   State<VoicePanel> createState() => _VoicePanelState();
@@ -14,167 +28,262 @@ class VoicePanel extends StatefulWidget {
 
 class _VoicePanelState extends State<VoicePanel> {
   final controller = TextEditingController();
+  late final commands = VoiceCommands(widget.store,
+      alarmSettings: widget.alarmSettings, hasDeviation: widget.hasDeviation);
   String message = 'Enter a command or tap Listen.';
   bool busy = false;
   bool speak = true;
-  String? pendingCapture;
+  bool reviewText = true;
+  bool handsFree = false;
+  bool listening = false;
+  int _generation = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _readPreferences();
+  }
+
+  Future<void> _readPreferences() async {
+    try {
+      final prefs = await widget.preferences?.load();
+      if (prefs != null && mounted) {
+        setState(() {
+          speak = prefs.speak;
+          reviewText = prefs.reviewText;
+          handsFree = prefs.handsFree;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => message =
+            'Voice preferences unavailable. You can still enter commands.');
+      }
+    }
+  }
+
+  Future<void> _savePreferences() async {
+    try {
+      await widget.preferences?.save(VoicePreferences(
+          speak: speak, reviewText: reviewText, handsFree: handsFree));
+    } catch (error) {
+      if (mounted) {
+        setState(() => message = 'Could not save voice preferences.');
+      }
+    }
+  }
 
   @override
   void dispose() {
+    _generation++;
     widget.device.stopListening().catchError((_) {});
     controller.dispose();
     super.dispose();
   }
 
   Future<void> _listen() async {
+    final generation = ++_generation;
     setState(() => busy = true);
     try {
       final caps = await widget.device.capabilities();
       if (caps['microphone'] != true) {
         await widget.device.requestMicrophone();
-        if (mounted)
+        if (mounted) {
           setState(() => message = 'Allow microphone access, then tap Listen.');
+        }
         return;
       }
+      setState(() => listening = true);
       final result = await widget.device.listen();
-      if (!mounted) return;
-      if (result != null) controller.text = result;
-      setState(() => message = 'Review the recognized text and submit.');
+      if (!mounted || generation != _generation || result == null) return;
+      setState(() => listening = false);
+      controller.text = result;
+      if (reviewText) {
+        setState(() => message = 'Review the recognized text and submit.');
+      } else {
+        await _runDialogue(result, generation);
+      }
     } on PlatformException catch (error) {
-      if (mounted)
+      if (mounted) {
         setState(() =>
             message = error.message ?? 'Speech unavailable. Type a command.');
+      }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted && generation == _generation) {
+        setState(() {
+          busy = false;
+          listening = false;
+        });
+      }
     }
   }
 
   Future<void> _submit() async {
-    final text = controller.text.trim();
-    final lower = text.toLowerCase();
-    if (text.isEmpty) return;
+    final input = controller.text.trim();
+    if (input.isEmpty) return;
+    final generation = ++_generation;
     setState(() => busy = true);
-    String response;
     try {
-      if (lower == 'cancel') {
-        pendingCapture = null;
-        response = 'Canceled.';
-      } else if (pendingCapture != null || lower.startsWith('save for later')) {
-        final title = pendingCapture != null
-            ? text
-            : text
-                .substring('save for later'.length)
-                .trim()
-                .replaceFirst(RegExp(r'^:\s*'), '');
-        if (title.isEmpty) {
-          pendingCapture = 'capture';
-          response = 'What would you like to save for later?';
-        } else {
-          await widget.store.saveCapture(PilotCapture(
-              id: newId(), title: title, createdAt: DateTime.now()));
-          pendingCapture = null;
-          response = 'Saved for later: $title.';
-        }
-      } else if (lower == "what's next" ||
-          lower == 'what should i be doing now' ||
-          lower == "read today's schedule") {
-        final now = DateTime.now();
-        final start = DateTime(now.year, now.month, now.day);
-        final end = start.add(const Duration(days: 1));
-        final tasks = {
-          for (final t in await widget.store.tasks()) t.id: t.title
-        };
-        final blocks = (await widget.store.blocks())
-            .where((b) =>
-                b.start.isBefore(end) &&
-                b.end.isAfter(start) &&
-                (lower == "read today's schedule" || b.end.isAfter(now)))
-            .toList()
-          ..sort((a, b) => a.start.compareTo(b.start));
-        final selected = lower == "what's next" ? blocks.take(1) : blocks;
-        response = selected.isEmpty
-            ? 'No matching scheduled tasks.'
-            : selected
-                .map((b) =>
-                    '${tasks[b.taskId] ?? 'Task'} at ${b.start.hour}:${b.start.minute.toString().padLeft(2, '0')}')
-                .join('. ');
-      } else {
-        final log =
-            RegExp(r'^log (.+) for (\d+) minutes?$', caseSensitive: false)
-                .firstMatch(text);
-        if (log != null) {
-          final title = log.group(1)!;
-          final minutes = int.parse(log.group(2)!);
-          if (minutes < 1 || minutes > 1440)
-            throw ArgumentError('Enter 1–1440 minutes.');
-          final matches = (await widget.store.tasks())
-              .where((t) => t.title.toLowerCase() == title.toLowerCase())
-              .toList();
-          if (matches.length > 1)
-            throw ArgumentError(
-                'Several tasks match. Use the Log screen to choose.');
-          final now = DateTime.now();
-          await widget.store.saveLog(PilotLog(
-              id: newId(),
-              title: title,
-              taskId: matches.isEmpty ? null : matches.single.id,
-              start: now.subtract(Duration(minutes: minutes)),
-              end: now));
-          response = 'Logged $minutes minutes of $title.';
-        } else {
-          response =
-              'Try “save for later…”, “log … for 15 minutes”, or “read today\'s schedule”. Other commands are available through the app screens.';
-        }
-      }
-      controller.clear();
-      if (mounted) setState(() => message = response);
-      if (speak) {
-        try {
-          await widget.device.speak(response);
-        } on PlatformException {/* Text remains visible. */}
-      }
+      await _runDialogue(input, generation);
     } catch (error) {
       if (mounted) setState(() => message = error.toString());
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted && generation == _generation) {
+        setState(() {
+          busy = false;
+          listening = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _runDialogue(String input, int generation) async {
+    var next = input;
+    while (mounted && generation == _generation) {
+      final response = await commands.submit(next);
+      if (!mounted || generation != _generation) return;
+      controller.clear();
+      setState(() => message = response);
+      if (speak) {
+        try {
+          await widget.device.speak(response);
+        } on PlatformException {
+          // The response remains on screen for manual entry.
+          return;
+        }
+      }
+      if (!mounted ||
+          generation != _generation ||
+          !handsFree ||
+          reviewText ||
+          !commands.pending) return;
+      setState(() => listening = true);
+      final result = await widget.device.listen();
+      if (!mounted || generation != _generation) return;
+      setState(() => listening = false);
+      if (result == null || result.trim().isEmpty) return;
+      next = result;
+    }
+  }
+
+  Future<void> _cancelListening() async {
+    ++_generation;
+    commands.cancel();
+    await widget.device.stopListening();
+    if (mounted) {
+      setState(() {
+        busy = false;
+        listening = false;
+        controller.clear();
+        message = 'Canceled.';
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(
           20, 20, 20, MediaQuery.viewInsetsOf(context).bottom + 24),
       child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text('Voice commands',
-                style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 12),
-            Text(message),
-            const SizedBox(height: 12),
-            TextField(
-                controller: controller,
-                decoration: const InputDecoration(
-                    labelText: 'Command', border: OutlineInputBorder())),
-            SwitchListTile(
-                value: speak,
-                onChanged: (value) => setState(() => speak = value),
-                title: const Text('Speak results')),
-            Row(children: [
-              Expanded(
-                  child: OutlinedButton.icon(
-                      onPressed: busy ? null : _listen,
-                      icon: const Icon(Icons.mic),
-                      label: const Text('Listen'))),
-              const SizedBox(width: 12),
-              Expanded(
-                  child: FilledButton(
-                      onPressed: busy ? null : _submit,
-                      child: const Text('Submit'))),
-            ]),
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Voice commands',
+              style: Theme.of(context).textTheme.headlineSmall),
+          const SizedBox(height: 12),
+          Text(message),
+          const SizedBox(height: 12),
+          TextField(
+              controller: controller,
+              decoration: const InputDecoration(
+                  labelText: 'Command or reply', border: OutlineInputBorder())),
+          SwitchListTile(
+              value: speak,
+              onChanged: busy
+                  ? null
+                  : (value) {
+                      setState(() => speak = value);
+                      _savePreferences();
+                    },
+              title: const Text('Speak results')),
+          SwitchListTile(
+              value: reviewText,
+              onChanged: busy
+                  ? null
+                  : (value) {
+                      setState(() {
+                        reviewText = value;
+                        if (value) handsFree = false;
+                      });
+                      _savePreferences();
+                    },
+              title: const Text('Review recognized text before submitting')),
+          SwitchListTile(
+              value: handsFree,
+              onChanged: busy
+                  ? null
+                  : (value) {
+                      setState(() {
+                        handsFree = value;
+                        if (value) {
+                          reviewText = false;
+                          speak = true;
+                        }
+                      });
+                      _savePreferences();
+                    },
+              title: const Text('Hands-free follow-up'),
+              subtitle: const Text(
+                  'Speak prompts, then listen automatically while a command needs a reply.')),
+          Row(children: [
+            Expanded(
+                child: OutlinedButton.icon(
+                    onPressed: busy ? null : _listen,
+                    icon: const Icon(Icons.mic),
+                    label: const Text('Listen'))),
+            const SizedBox(width: 12),
+            Expanded(
+                child: FilledButton(
+                    onPressed: busy ? null : _submit,
+                    child: const Text('Submit'))),
           ]),
+          if (commands.pending)
+            TextButton(
+                onPressed: busy
+                    ? null
+                    : () {
+                        if (widget.onFinishByHand != null &&
+                            commands.pendingCheckIn) {
+                          Navigator.pop(context);
+                          widget.onFinishByHand!();
+                        } else {
+                          setState(() {
+                            handsFree = false;
+                            message =
+                                'Continue by typing in the command field.';
+                          });
+                        }
+                      },
+                child: const Text('Finish by hand')),
+          if (listening)
+            TextButton(
+                onPressed: _cancelListening,
+                child: const Text('Stop listening and cancel')),
+          if (commands.pending)
+            TextButton(
+                onPressed: busy
+                    ? null
+                    : () {
+                        controller.text = 'cancel';
+                        _submit();
+                      },
+                child: const Text('Cancel command')),
+          const SizedBox(height: 8),
+          const Text(
+              'Examples: Create task; Schedule reading tomorrow at 9 AM for 30 minutes; Remind me to stretch in 10 minutes; Log reading for 15 minutes; Check in.'),
+        ],
+      ),
     );
   }
 }

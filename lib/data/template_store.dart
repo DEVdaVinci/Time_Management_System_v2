@@ -35,7 +35,73 @@ class TemplateStore {
       _save('routine_templates', template.toRow());
   Future<void> saveRule(RepeatRule rule) async {
     rule.expand(rule.startDay, rule.startDay);
-    await _save('repeat_rules', rule.toRow());
+    await _db.transaction((db) async {
+      final priorRows =
+          await db.query('repeat_rules', where: 'id=?', whereArgs: [rule.id]);
+      if (priorRows.isNotEmpty) {
+        final previous = RepeatRule.fromRow(
+            (jsonDecode(priorRows.single['payload'] as String) as Map)
+                .cast<String, Object?>());
+        await _reviseOccurrences(db, previous, rule, DateTime.now());
+      }
+      await db.insert(
+          'repeat_rules', {'id': rule.id, 'payload': jsonEncode(rule.toRow())},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+    onChanged?.call();
+  }
+
+  bool _matches(PilotBlock previous, Row row) {
+    final expected = previous.toRow();
+    return expected.entries.every((entry) => row[entry.key] == entry.value);
+  }
+
+  /// schedule_instances values: 0 generated, 1 skipped, 2 user override.
+  /// Older rows without explicit override markers are compared to their previous
+  /// rule before edits. Only unmodified future blocks are replaced or removed.
+  Future<void> _reviseOccurrences(DatabaseExecutor db, RepeatRule previous,
+      RepeatRule next, DateTime now) async {
+    final prefix = 'recurrence:${previous.id}:';
+    final records = await db.query('schedule_instances',
+        where: 'substr(id, 1, ?) = ?', whereArgs: [prefix.length, prefix]);
+    DateTime? through;
+    for (final record in records) {
+      final id = record['id'] as String;
+      final date = DateTime.tryParse(id.substring(prefix.length));
+      if (date == null || localDay(date).isBefore(localDay(now))) continue;
+      if (through == null || date.isAfter(through)) through = date;
+      if (record['skipped'] != 0) continue;
+      final rows = await db.query('blocks', where: 'id=?', whereArgs: [id]);
+      if (rows.isEmpty) {
+        // Preserve a previously deleted occurrence rather than re-creating it.
+        await db.update('schedule_instances', {'skipped': 1},
+            where: 'id=?', whereArgs: [id]);
+        continue;
+      }
+      final oldBlocks = previous.expand(date, date);
+      final current = PilotBlock.fromRow(rows.single);
+      if (oldBlocks.isEmpty || !_matches(oldBlocks.single, rows.single)) {
+        await db.update('schedule_instances', {'skipped': 2},
+            where: 'id=?', whereArgs: [id]);
+        continue;
+      }
+      if (!current.start.isAfter(now)) continue;
+      final replacement = next.expand(date, date);
+      if (replacement.isEmpty) {
+        await db.delete('blocks', where: 'id=?', whereArgs: [id]);
+        await db.delete('schedule_instances', where: 'id=?', whereArgs: [id]);
+      } else {
+        await db.update('blocks', replacement.single.toRow(),
+            where: 'id=?', whereArgs: [id]);
+      }
+    }
+    // If weekdays changed, create newly applicable dates within the future
+    // materialization horizon. Skips and manual edits block duplicate inserts.
+    if (through != null) {
+      for (final block in next.expand(localDay(now), through)) {
+        if (block.start.isAfter(now)) await _insertNew(db, block);
+      }
+    }
   }
 
   Future<void> _insertNew(DatabaseExecutor db, PilotBlock block) async {
@@ -50,8 +116,9 @@ class TemplateStore {
   }
 
   Future<void> apply(TemplatePreview preview) async {
-    if (!preview.fits)
+    if (!preview.fits) {
       throw StateError('Reduce selected time or increase template capacity.');
+    }
     await _db.transaction((db) async {
       for (final block in preview.blocks) {
         await _insertNew(db, block);
@@ -61,8 +128,10 @@ class TemplateStore {
   }
 
   Future<void> materializeRecurrences(DateTime from, DateTime through) async {
-    final recurrence = await rules();
     await _db.transaction((db) async {
+      final recurrence = (await db.query('repeat_rules')).map((row) =>
+          RepeatRule.fromRow((jsonDecode(row['payload'] as String) as Map)
+              .cast<String, Object?>()));
       for (final rule in recurrence) {
         for (final block in rule.expand(from, through)) {
           await _insertNew(db, block);

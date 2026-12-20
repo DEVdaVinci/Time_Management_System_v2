@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import '../../lib/domain/pilot_store.dart';
+import 'package:time_management_system/domain/pilot_store.dart';
 
 void main() {
   test('UUID IDs are distinct and valid version 4 strings', () {

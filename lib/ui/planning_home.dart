@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../data/planning_store.dart';
-import '../domain/pilot_store.dart';
+import '../domain/pilot_store.dart' hide Row;
 import '../domain/planning.dart';
 
 class PlanningHome extends StatefulWidget {
@@ -459,11 +459,13 @@ class _PlanningHomeState extends State<PlanningHome> {
               ],
             ],
         save: () async {
-          if (title.text.trim().isEmpty)
+          if (title.text.trim().isEmpty) {
             throw ArgumentError('Enter a criterion title.');
+          }
           final progress = _parse(manual.text);
-          if (progress != null && (progress < 0 || progress > 100))
+          if (progress != null && (progress < 0 || progress > 100)) {
             throw ArgumentError('Enter 0–100.');
+          }
           final value = _parse(observation.text);
           result = GoalCriterion(
               id: original?.id ?? newId(),
@@ -596,8 +598,9 @@ class _PlanningHomeState extends State<PlanningHome> {
         save: () async {
           final number = _parse(value.text);
           if (category.text.trim().isEmpty ||
-              (description.text.trim().isEmpty && number == null))
+              (description.text.trim().isEmpty && number == null)) {
             throw ArgumentError('Enter a category and desired state.');
+          }
           result = DesiredState(
               id: original?.id ?? newId(),
               category: category.text.trim(),
@@ -711,8 +714,9 @@ class _PlanningHomeState extends State<PlanningHome> {
   double? _parse(String input) {
     if (input.trim().isEmpty) return null;
     final value = double.tryParse(input);
-    if (value == null || !value.isFinite)
+    if (value == null || !value.isFinite) {
       throw ArgumentError('Enter a valid number.');
+    }
     return value;
   }
 
@@ -768,9 +772,10 @@ class _PlanningHomeState extends State<PlanningHome> {
             onTap: () async {
               final picked =
                   await _pickDate(end.subtract(const Duration(days: 1)));
-              if (picked != null)
+              if (picked != null) {
                 change(
                     start, DateTime(picked.year, picked.month, picked.day + 1));
+              }
             }),
       ]);
 
@@ -815,14 +820,16 @@ class _PlanningHomeState extends State<PlanningHome> {
                                 });
                                 try {
                                   await save();
-                                  if (dialogContext.mounted)
+                                  if (dialogContext.mounted) {
                                     Navigator.pop(dialogContext);
+                                  }
                                 } catch (e) {
-                                  if (dialogContext.mounted)
+                                  if (dialogContext.mounted) {
                                     update(() {
                                       saving = false;
                                       error = e.toString();
                                     });
+                                  }
                                 }
                               },
                         child: Text(saving ? 'Saving…' : 'Save'))

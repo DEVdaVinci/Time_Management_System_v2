@@ -76,7 +76,7 @@ class MemoryPilotStore implements PilotStore {
   @override
   Future<void> stopSession(DateTime at) async {
     final item = openSession;
-    if (item != null)
+    if (item != null) {
       await saveSession(PilotSession(
           id: item.id,
           taskId: item.taskId,
@@ -85,6 +85,7 @@ class MemoryPilotStore implements PilotStore {
           mode: item.mode,
           plannedEnd: item.plannedEnd,
           resumeTaskId: item.resumeTaskId));
+    }
   }
 
   @override
@@ -116,6 +117,7 @@ Future<void> closeShell(WidgetTester tester, MemoryPilotStore store) async {
 }
 
 Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+  await tester.pump();
   await tester.ensureVisible(finder.first);
   await tester.tap(finder.first);
   await tester.pumpAndSettle();
