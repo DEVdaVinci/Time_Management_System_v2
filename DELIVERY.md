@@ -1,6 +1,6 @@
 # Flutter build and release plan
 
-The pilot has a Flutter Android Docker builder and GitHub Actions verification workflow. Remote execution and signed distribution are verified separately.
+The pilot has a Flutter Android Docker builder, verified GitHub Actions preview delivery, and an implemented optional signed-release workflow. Signing and Play distribution remain disabled pending owner configuration and release verification.
 
 ## Reproducible environment
 
@@ -8,14 +8,14 @@ Use a Linux Docker builder locally and on GitHub-hosted Linux runners. Pin the b
 
 Mount only the application checkout. Exclude personal data, secrets, signing files and generated output. Key caches by toolchain, architecture and lockfiles. Verify a clean build with caches disabled. Use a physical Android phone for offline voice, reboot, battery saver and locked-screen alarms. Use a Windows runner for Windows binaries and a macOS runner for any future Apple builds.
 
-## Proposed GitHub Actions stages
+## GitHub Actions stages
 
 | Event | Checks and result |
 |---|---|
 | Push to a feature, fix, experiment, test, or documentation branch | Run the same verification and produce a downloadable debug preview before integration, even when pull request access is unavailable. |
 | Pull request into `codex` | Read-only checkout, format check, Flutter analysis, unit and widget tests, migration checks and debug APK build. Attach reports to the revision. Keep signing and publishing credentials out of pull request jobs. |
 | Push to `codex` | Test the integrated revision, produce a short-lived preview APK and record SHA, version and checksum. Exercise a disposable profile on the device. |
-| Owner promotion to `main` | Validate the merged SHA and stage a distinct ARM64 debug artifact with its revision and checksum. Retain it for 30 days. A future protected workflow will sign and publish production releases only after signing and distribution are configured. The current token has read-only repository access. No branch writes. |
+| Owner promotion to `main` | Validate the merged SHA and stage a distinct ARM64 debug artifact with its revision and checksum. Retain it for 30 days. The implemented protected release workflow signs and stages production artifacts only when the owner enables it. Play internal-track distribution requires its separate opt-in. Repository tokens have read-only access. No branch writes. |
 
 Pin external actions to reviewed commit SHAs. Cancel obsolete verification jobs, serialize deployments and prevent an older run replacing a newer release. Use protected release environments and narrowly scoped credentials. Keep the previous successful artifact and deployment manifest. If verification fails, retain the previous deployment and report the failing revision.
 
@@ -60,4 +60,13 @@ Decide your long-term signing channel before installing an app you intend to upd
 - Web preview after browser storage, refresh, offline behavior and capability checks pass. Deploy the Flutter web output to an access-controlled HTTPS site. Revalidate the entry page, cache versioned assets, show the build revision and offer refresh when updated. Restore the previous deployment on smoke-test failure.
 - Windows after desktop storage and plugin checks. Publish a versioned Windows bundle from a Windows runner. Automatic installation requires a separate signed distribution channel.
 
-Each installation owns its local data. Add a tested user-controlled export and restore path before using real records for risky upgrades. Cross-device synchronization requires a separate identity, data transfer and conflict-resolution design.
+The current checkout has an Android runner only. Flutter supports additional platform runners, but a web or Windows build needs its own platform integration before it can be delivered:
+
+| Area | Web and Windows requirements |
+|---|---|
+| Database | The current `sqflite` runtime uses native Android storage; Windows can promote `sqflite_common_ffi` from a test dependency to a runtime dependency, initialize its database factory, and bundle the matching SQLite native library. A web implementation needs a compatible web-specific SQLite factory with its WebAssembly and worker assets, or another browser storage adapter, selected by platform. Verify version upgrades and backup round trips against the existing schema. [sqflite platforms](https://pub.dev/packages/sqflite), [FFI desktop setup](https://pub.dev/packages/sqflite_common_ffi), [Web SQLite setup](https://pub.dev/packages/sqflite_common_ffi_web) |
+| Device capabilities | Android's native alarm scheduler, offline recognition, speech playback, exact-alarm settings and Storage Access Framework picker are exposed through platform channels. Other runners need respective adapters and tested capability-aware controls. A browser tab cannot guarantee Android-style exact wake-up alarms while a tab or browser is closed. |
+| Deployment | Add the `web` and Windows runner files when these targets are selected. Build the web bundle and required assets in a compatible Docker environment; build Windows artifacts on a Windows runner with the required Visual Studio C++ tooling. The current GitHub workflow only verifies Android. [Flutter desktop support](https://docs.flutter.dev/platform-integration/desktop), [Flutter web deployment](https://docs.flutter.dev/deployment/web) |
+| Data ownership | A browser's local storage is tied to its origin and browser profile and may be removed by site-data clearing. Desktop and Android keep separate local databases. Provide explicit export/import and test restore before treating any of them as the sole copy. |
+
+The application already has logical backup and restore for the Android database. Validate an upgrade and restore on synthetic records before using it for real personal data. Cross-device synchronization requires a separate identity, data transfer and conflict-resolution design.
