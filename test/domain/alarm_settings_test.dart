@@ -4,6 +4,25 @@ import 'package:time_management_system/domain/pilot_store.dart';
 
 void main() {
   final at = DateTime(2026, 12, 21, 9);
+  test('check-in alarm intent survives persistence and occurrence calculation',
+      () {
+    final rule = AlarmRule(
+        id: 'check-in',
+        title: 'Check in',
+        kind: AlarmKind.clock,
+        anchor: at,
+        opensCheckIn: true);
+    expect(AlarmRule.fromRow(rule.toRow()).opensCheckIn, isTrue);
+    expect(rule.withEnabled(false).opensCheckIn, isTrue);
+    expect(AlarmRule.fromRow(rule.toRow()..remove('opensCheckIn')).opensCheckIn,
+        isFalse);
+    expect(
+        calculateAlarmOccurrences(
+                [rule], [], at.subtract(const Duration(minutes: 1)))
+            .single
+            .opensCheckIn,
+        isTrue);
+  });
   test(
       'interval cues are anchored, pause suppresses, and missed cues do not fire',
       () {

@@ -33,6 +33,7 @@ typedef _Cue = ({
   String message,
   String sound,
   bool spoken,
+  bool opensCheckIn,
   int priority,
   Duration? repeat
 });
@@ -52,6 +53,7 @@ class _Device extends DeviceServices {
     String message, {
     String sound = 'default',
     bool spoken = false,
+    bool opensCheckIn = false,
     int priority = 1,
     Duration? repeat,
   }) async {
@@ -62,6 +64,7 @@ class _Device extends DeviceServices {
       message: message,
       sound: sound,
       spoken: spoken,
+      opensCheckIn: opensCheckIn,
       priority: priority,
       repeat: repeat
     );
@@ -104,6 +107,7 @@ void main() {
           title: 'Focus',
           kind: AlarmKind.interval,
           anchor: anchor,
+          opensCheckIn: true,
           delaySeconds: 300)
     ];
     await cues.refresh();
@@ -113,6 +117,8 @@ void main() {
     final preset = first.values.singleWhere((c) => c.message == 'Focus');
     expect(reminder.repeat, const Duration(minutes: 10));
     expect(preset.repeat, const Duration(minutes: 5));
+    expect(preset.opensCheckIn, isTrue);
+    expect(reminder.opensCheckIn, isFalse);
     expect(reminder.at.difference(anchor), const Duration(minutes: 40));
     expect(preset.at.difference(anchor), const Duration(minutes: 40));
     await cues.refresh();
@@ -154,6 +160,7 @@ void main() {
           title: 'Return',
           kind: AlarmKind.fraction,
           anchor: now,
+          opensCheckIn: true,
           fractionPercent: 100),
     ];
     await cues.refresh();
@@ -169,6 +176,8 @@ void main() {
     expect(mid.spoken, isTrue);
     expect(mid.sound, 'chime');
     expect(finish.priority, 2);
+    expect(mid.opensCheckIn, isFalse);
+    expect(finish.opensCheckIn, isTrue);
     expect(finish.at, end);
     final ids = device.pending.keys.toSet();
     store.sessionRows = [
@@ -197,6 +206,7 @@ void main() {
       message: 'Stale',
       sound: 'default',
       spoken: false,
+      opensCheckIn: false,
       priority: 1,
       repeat: null
     );

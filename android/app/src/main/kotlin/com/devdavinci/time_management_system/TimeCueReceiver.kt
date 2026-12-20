@@ -12,6 +12,56 @@ import android.os.Build
 import android.media.RingtoneManager
 import android.media.AudioAttributes
 import org.json.JSONObject
+import java.util.UUID
+
+/** An immutable notification carries a one-use token kept in private app storage. */
+internal object CheckInLaunches {
+    const val ACTION = "com.devdavinci.time_management_system.OPEN_CHECK_IN"
+    private const val EXTRA_ID = "checkInCueId"
+    private const val EXTRA_TOKEN = "checkInToken"
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("check_in_launches", Context.MODE_PRIVATE)
+
+    fun issue(context: Context, id: Int): Intent? {
+        val store = prefs(context)
+        val key = id.toString()
+        val token = "${UUID.randomUUID()}:${System.currentTimeMillis()}"
+        val editor = store.edit()
+        // Repeated notifications replace the token for the same cue. Bound
+        // untapped one-off notification tokens to prevent unbounded storage.
+        val entries = store.all.entries
+            .filter { it.key != key }
+            .sortedBy { (it.value as? String)?.substringAfterLast(':')?.toLongOrNull() ?: 0L }
+        entries.take((entries.size - 255).coerceAtLeast(0)).forEach { editor.remove(it.key) }
+        if (!editor.putString(key, token).commit()) return null
+        return Intent(context, MainActivity::class.java).setAction(ACTION)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_ID, id)
+            .putExtra(EXTRA_TOKEN, token)
+    }
+
+    fun revoke(context: Context, id: Int) {
+        prefs(context).edit().remove(id.toString()).commit()
+    }
+
+    // All activity lifecycle and platform channel calls run on the main thread.
+    fun consume(context: Context, intent: Intent?): Boolean {
+        if (intent?.action != ACTION) return false
+        val id = intent.getIntExtra(EXTRA_ID, -1)
+        val token = intent.getStringExtra(EXTRA_TOKEN)
+        val store = prefs(context)
+        val accepted = id >= 0 && token != null && store.getString(id.toString(), null) == token
+        if (accepted) {
+            check(store.edit().remove(id.toString()).commit()) {
+                "Could not consume check-in notification"
+            }
+        }
+        intent.action = null
+        intent.removeExtra(EXTRA_ID)
+        intent.removeExtra(EXTRA_TOKEN)
+        return accepted
+    }
+}
 
 internal object TimeCues {
     private fun prefs(context: Context) = context.getSharedPreferences("time_cues", Context.MODE_PRIVATE)
@@ -21,10 +71,11 @@ internal object TimeCues {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
-    fun schedule(context: Context, id: Int, at: Long, message: String, sound: String, spoken: Boolean, priority: Int, repeatMillis: Long): Boolean {
+    fun schedule(context: Context, id: Int, at: Long, message: String, sound: String, spoken: Boolean, priority: Int, repeatMillis: Long, opensCheckIn: Boolean = false): Boolean {
         require(at > System.currentTimeMillis()) { "Cue must be in the future" }
         val value = JSONObject().put("at", at).put("message", message)
             .put("sound", sound).put("spoken", spoken).put("priority", priority).put("repeatMillis", repeatMillis)
+            .put("opensCheckIn", opensCheckIn)
         check(prefs(context).edit().putString(id.toString(), value.toString()).commit())
         return arm(context, id, at, priority)
     }
@@ -48,6 +99,7 @@ internal object TimeCues {
 
     fun cancel(context: Context, id: Int) {
         prefs(context).edit().remove(id.toString()).commit()
+        CheckInLaunches.revoke(context, id)
         alarms(context).cancel(intent(context, id))
         context.getSystemService(NotificationManager::class.java).cancel(id)
     }
@@ -96,16 +148,25 @@ internal object TimeCues {
         }
         channel.setSound(uri, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
         manager.createNotificationChannel(channel)
-        val launch = PendingIntent.getActivity(context, id, Intent(context, MainActivity::class.java),
+        val checkInIntent = if (value.optBoolean("opensCheckIn", false) && manager.areNotificationsEnabled()) {
+            CheckInLaunches.issue(context, id)
+        } else null
+        if (checkInIntent == null) CheckInLaunches.revoke(context, id)
+        val launch = PendingIntent.getActivity(context, id,
+            checkInIntent ?: Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val notification = Notification.Builder(context, channelId)
+        val builder = Notification.Builder(context, channelId)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("Time Management")
             .setContentText(value.getString("message"))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setContentIntent(launch)
-            .build()
+        if (checkInIntent != null) {
+            builder.addAction(Notification.Action.Builder(
+                android.R.drawable.ic_menu_edit, "Open check-in", launch).build())
+        }
+        val notification = builder.build()
         if (manager.areNotificationsEnabled()) {
             manager.notify(id, notification)
             if (value.optBoolean("spoken", false) && manager.getNotificationChannel(channelId)?.importance != NotificationManager.IMPORTANCE_NONE) {

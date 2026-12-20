@@ -23,6 +23,7 @@ class AlarmRule {
     this.message = '',
     this.sound = 'default',
     this.spoken = false,
+    this.opensCheckIn = false,
     this.enabled = true,
     this.delaySeconds = 300,
     this.fractionPercent = 50,
@@ -31,7 +32,7 @@ class AlarmRule {
   final String id, title, message, sound, eventMode;
   final AlarmKind kind;
   final DateTime anchor;
-  final bool spoken, enabled;
+  final bool spoken, opensCheckIn, enabled;
   final int delaySeconds, fractionPercent;
   String get effectiveMessage => message.trim().isEmpty ? title : message;
   AlarmRule withEnabled(bool value) => AlarmRule(
@@ -42,6 +43,7 @@ class AlarmRule {
       message: message,
       sound: sound,
       spoken: spoken,
+      opensCheckIn: opensCheckIn,
       enabled: value,
       delaySeconds: delaySeconds,
       fractionPercent: fractionPercent,
@@ -54,6 +56,7 @@ class AlarmRule {
         'message': message,
         'sound': sound,
         'spoken': spoken,
+        'opensCheckIn': opensCheckIn,
         'enabled': enabled,
         'delaySeconds': delaySeconds,
         'fractionPercent': fractionPercent,
@@ -67,6 +70,7 @@ class AlarmRule {
       message: (row['message'] as String?) ?? '',
       sound: (row['sound'] as String?) ?? 'default',
       spoken: row['spoken'] == true,
+      opensCheckIn: row['opensCheckIn'] == true,
       enabled: row['enabled'] == true,
       delaySeconds: row['delaySeconds'] as int,
       fractionPercent: row['fractionPercent'] as int,
@@ -94,10 +98,11 @@ class AlarmOccurrence {
       required this.message,
       required this.sound,
       required this.spoken,
+      this.opensCheckIn = false,
       required this.priority});
   final String key, message, sound;
   final DateTime at;
-  final bool spoken;
+  final bool spoken, opensCheckIn;
 
   /// Priority 2 protects end-of-break; 1 ordinary clock events; 0 intermediate cues.
   final int priority;
@@ -116,6 +121,7 @@ List<AlarmOccurrence> calculateAlarmOccurrences(
           message: rule.effectiveMessage,
           sound: rule.sound,
           spoken: rule.spoken,
+          opensCheckIn: rule.opensCheckIn,
           priority: priority));
     }
   }

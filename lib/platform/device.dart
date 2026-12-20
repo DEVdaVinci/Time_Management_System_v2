@@ -21,6 +21,7 @@ class DeviceServices {
   Future<bool> scheduleCue(int id, DateTime time, String message,
       {String sound = 'default',
       bool spoken = false,
+      bool opensCheckIn = false,
       int priority = 1,
       Duration? repeat}) async {
     return await _channel.invokeMethod<bool>('schedule', {
@@ -29,6 +30,7 @@ class DeviceServices {
           'message': message,
           'sound': sound,
           'spoken': spoken,
+          'opensCheckIn': opensCheckIn,
           'priority': priority,
           'repeatMillis': repeat?.inMilliseconds ?? 0,
         }) ??
@@ -39,6 +41,23 @@ class DeviceServices {
 
   Future<List<int>> pendingCueIds() async =>
       await _channel.invokeListMethod<int>('pendingCueIds') ?? [];
+
+  /// Returns true only once for a check-in notification tapped by the user.
+  Future<bool> consumePendingCheckIn() async =>
+      await _channel.invokeMethod<bool>('consumePendingCheckIn') ?? false;
+
+  /// A warm notification tap asks Dart to consume the pending native request.
+  /// Also call consumePendingCheckIn after the navigator becomes ready on launch.
+  void setCheckInRequestHandler(Future<void> Function()? handler) {
+    _channel.setMethodCallHandler(handler == null
+        ? null
+        : (call) async {
+            if (call.method != 'checkInRequested') {
+              throw MissingPluginException(call.method);
+            }
+            await handler();
+          });
+  }
 
   Future<String?> listen() => _channel.invokeMethod<String>('listen');
   Future<void> stopListening() => _channel.invokeMethod('stopListening');

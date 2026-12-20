@@ -25,7 +25,7 @@ class CueCoordinator {
       try {
         final now = DateTime.now();
         final desired =
-            <int, (DateTime, String, String, bool, int, Duration?)>{};
+            <int, (DateTime, String, String, bool, int, Duration?, bool)>{};
         for (final reminder in await store.reminders()) {
           if (!reminder.enabled) continue;
           var at = reminder.dueAt;
@@ -39,10 +39,10 @@ class CueCoordinator {
               at = at.add(period * n);
             }
             desired[_id(reminder.id)] =
-                (at, reminder.title, 'default', false, 1, period);
+                (at, reminder.title, 'default', false, 1, period, false);
           } else if (at.isAfter(now)) {
             desired[_id(reminder.id)] =
-                (at, reminder.title, 'default', false, 1, null);
+                (at, reminder.title, 'default', false, 1, null, false);
           }
         }
         final sessions = await store.sessions();
@@ -56,8 +56,15 @@ class CueCoordinator {
                 (now.difference(at).inMilliseconds ~/ repeat.inMilliseconds +
                     1));
           }
-          desired[_id('preset:${rule.id}')] =
-              (at, rule.effectiveMessage, rule.sound, rule.spoken, 1, repeat);
+          desired[_id('preset:${rule.id}')] = (
+            at,
+            rule.effectiveMessage,
+            rule.sound,
+            rule.spoken,
+            1,
+            repeat,
+            rule.opensCheckIn
+          );
         }
         final presets = calculateAlarmOccurrences(
             rules.where((r) => r.kind != AlarmKind.interval).toList(),
@@ -71,7 +78,8 @@ class CueCoordinator {
             occurrence.sound,
             occurrence.spoken,
             occurrence.priority,
-            null
+            null,
+            occurrence.opensCheckIn
           );
         }
         for (final session in sessions) {
@@ -88,7 +96,8 @@ class CueCoordinator {
                 'alarm',
                 false,
                 2,
-                null
+                null,
+                false
               );
             }
           }
@@ -105,6 +114,7 @@ class CueCoordinator {
                 entry.key, entry.value.$1, entry.value.$2,
                 sound: entry.value.$3,
                 spoken: entry.value.$4,
+                opensCheckIn: entry.value.$7,
                 priority: entry.value.$5,
                 repeat: entry.value.$6);
             if (!exact) errors.add('Some alarms use approximate timing.');

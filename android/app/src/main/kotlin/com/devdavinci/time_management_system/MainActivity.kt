@@ -27,13 +27,16 @@ class MainActivity : FlutterActivity() {
     private var speechId = 0
     private var backupResult: MethodChannel.Result? = null
     private var backupJson: String? = null
+    private var deviceChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         speech = TextToSpeech(this) { status ->
             speechReady = status == TextToSpeech.SUCCESS
         }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "tms/device").setMethodCallHandler { call, result ->
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "tms/device")
+        deviceChannel = channel
+        channel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "capabilities" -> result.success(mapOf(
@@ -59,12 +62,14 @@ class MainActivity : FlutterActivity() {
                     "schedule" -> result.success(TimeCues.schedule(this,
                         call.argument<Int>("id")!!, (call.argument<Number>("at")!!).toLong(), call.argument<String>("message")!!,
                         call.argument<String>("sound") ?: "default", call.argument<Boolean>("spoken") ?: false,
-                        call.argument<Int>("priority") ?: 1, (call.argument<Number>("repeatMillis") ?: 0).toLong()))
+                        call.argument<Int>("priority") ?: 1, (call.argument<Number>("repeatMillis") ?: 0).toLong(),
+                        call.argument<Boolean>("opensCheckIn") ?: false))
                     "cancel" -> {
                         TimeCues.cancel(this, call.argument<Int>("id")!!)
                         result.success(null)
                     }
                     "pendingCueIds" -> result.success(TimeCues.pendingIds(this))
+                    "consumePendingCheckIn" -> result.success(CheckInLaunches.consume(this, intent))
                     "listen" -> listen(result)
                     "stopListening" -> {
                         finishListening(null, "Canceled")
@@ -134,6 +139,14 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == CheckInLaunches.ACTION) {
+            deviceChannel?.invokeMethod("checkInRequested", null)
         }
     }
 
@@ -242,6 +255,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        deviceChannel = null
         finishListening(null, "Activity closed")
         finishSpeaking("Activity closed")
         speech?.shutdown()
