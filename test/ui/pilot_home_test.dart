@@ -292,4 +292,50 @@ void main() {
       await closeShell(tester, store);
     }
   });
+  testWidgets(
+      'uncertain duration log retains correlated endpoints and session when editing notes',
+      (tester) async {
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, now.day, 10, 5, 12);
+    final end = start.add(const Duration(seconds: 925));
+    final latestStart = start.add(const Duration(minutes: 5));
+    final latestEnd = end.add(const Duration(minutes: 5));
+    final store = MemoryPilotStore();
+    await store.saveTask(const PilotTask(id: 'study', title: 'Study'));
+    await store.saveLog(PilotLog(
+        id: 'approximate',
+        taskId: 'study',
+        title: 'Approximate study',
+        start: start,
+        end: end,
+        latestStart: latestStart,
+        latestEnd: latestEnd,
+        fixedDurationSeconds: 925,
+        sessionId: 'session'));
+    await pumpShell(tester, store);
+    try {
+      await nav(tester, 'Log');
+      expect(find.text('1 approximate entries excluded from exact totals.'),
+          findsOneWidget);
+      await tapVisible(tester, find.text('Approximate study'));
+      expect(find.text('Duration + start'), findsOneWidget);
+      await tester.enterText(field('Notes'), 'Updated note');
+      await tapVisible(tester, find.text('Save'));
+      for (var i = 0; i < 4; i++) {
+        await confirmPicker(tester);
+      }
+      final saved = store.logRows.values.single;
+      expect(saved.notes, 'Updated note');
+      expect(saved.taskId, 'study');
+      expect(saved.sessionId, 'session');
+      expect(saved.fixedDurationSeconds, 925);
+      expect(saved.start, start);
+      expect(saved.end, end);
+      expect(saved.latestStart, latestStart);
+      expect(saved.latestEnd, latestEnd);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await closeShell(tester, store);
+    }
+  });
 }

@@ -324,6 +324,9 @@ class _PilotHomeState extends State<PilotHome> {
                   current.isNotEmpty &&
                   (_task(current.first.taskId)?.purpose.isNotEmpty ?? false))
                 Text(_task(current.first.taskId)!.purpose),
+              if (session?.mode == 'active' &&
+                  (_task(session!.taskId)?.purpose.isNotEmpty ?? false))
+                Text(_task(session.taskId)!.purpose),
               const SizedBox(height: 16),
               Wrap(spacing: 8, runSpacing: 8, children: [
                 if (session == null)
@@ -493,7 +496,8 @@ class _PilotHomeState extends State<PilotHome> {
             : _title(session.taskId),
         start: session.startedAt,
         end: stop,
-        context: session.mode);
+        context: session.mode,
+        sessionId: session.id);
     await _perform(() => _store.stopSession(stop));
     if (mounted) await _editLog(log: draft);
   }
@@ -1206,21 +1210,24 @@ class _PilotHomeState extends State<PilotHome> {
 
   Widget _logPage() {
     final logs = _logs
-        .where((log) => _overlaps(log.start, log.end, _logDate))
+        .where(
+            (log) => _overlaps(log.start, log.latestEnd ?? log.end, _logDate))
         .toList()
       ..sort((a, b) => a.start.compareTo(b.start));
+    final exactLogs = logs.where((log) => !_approximateLog(log)).toList();
+    final approximateCount = logs.length - exactLogs.length;
     final start = _day(_logDate);
     final end = _nextDay(_logDate);
     DateTime clippedStart(PilotLog log) =>
         log.start.isBefore(start) ? start : log.start;
     DateTime clippedEnd(PilotLog log) => log.end.isAfter(end) ? end : log.end;
-    final total = logs.fold<int>(
+    final total = exactLogs.fold<int>(
         0,
         (sum, log) =>
             sum + clippedEnd(log).difference(clippedStart(log)).inMinutes);
     var elapsed = 0;
     var coveredUntil = start;
-    for (final log in logs) {
+    for (final log in exactLogs) {
       final from = clippedStart(log).isAfter(coveredUntil)
           ? clippedStart(log)
           : coveredUntil;
@@ -1246,7 +1253,10 @@ class _PilotHomeState extends State<PilotHome> {
                       style: Theme.of(context).textTheme.titleMedium),
                   Text('$elapsed min',
                       style: Theme.of(context).textTheme.headlineMedium),
-                  Text('$total activity-minutes, including overlaps')
+                  Text('$total activity-minutes, including overlaps'),
+                  if (approximateCount > 0)
+                    Text(
+                        '$approximateCount approximate entries excluded from exact totals.')
                 ],
               ))),
       FilledButton.icon(
@@ -1258,7 +1268,7 @@ class _PilotHomeState extends State<PilotHome> {
       ...logs.map((log) => Card(
               child: ListTile(
             title: Text(log.title),
-            subtitle: Text(_range(log.start, log.end)),
+            subtitle: Text(_logTimingLabel(log)),
             onTap: () => _editLog(log: log),
             trailing: const Icon(Icons.chevron_right),
           ))),
@@ -1276,33 +1286,223 @@ class _PilotHomeState extends State<PilotHome> {
     ]);
   }
 
+  bool _approximateLog(PilotLog log) =>
+      (log.latestStart != null && log.latestStart != log.start) ||
+      (log.latestEnd != null && log.latestEnd != log.end);
+
+  String _logTimingLabel(PilotLog log) {
+    final lines = <String>[
+      if (_approximateLog(log))
+        'Start ${_range(log.start, log.latestStart ?? log.start)} · End ${_range(log.end, log.latestEnd ?? log.end)}'
+      else
+        _range(log.start, log.end),
+      if (log.fixedDurationSeconds != null)
+        'Duration ${(log.fixedDurationSeconds! / 60).toStringAsFixed(log.fixedDurationSeconds! % 60 == 0 ? 0 : 2)} min',
+      if (log.taskId != null && _title(log.taskId) != log.title)
+        'Task: ${_title(log.taskId)}',
+    ];
+    return lines.join('\n');
+  }
+
+  // Date/time controls operate at minute granularity. Retain the initial exact
+  // instant when the user accepts its existing minute so a notes-only edit does
+  // not silently truncate seconds or change a duration captured by voice.
+  Future<DateTime?> _pickLogTime(DateTime initial) async {
+    final picked = await _pickDateTime(initial);
+    if (picked == null) return null;
+    return picked.millisecondsSinceEpoch ~/ 60000 ==
+            initial.millisecondsSinceEpoch ~/ 60000
+        ? initial
+        : picked;
+  }
+
   Future<void> _editLog({String? taskId, PilotLog? log}) async {
-    final id = log?.taskId ?? taskId;
-    final fields = await _editFields(
-        'Record actual activity',
-        {
-          'Activity': log?.title ?? (id == null ? '' : _title(id)),
-          'Notes': log?.notes ?? '',
-        },
-        requiredField: 'Activity');
-    if (fields == null || !mounted) return;
-    final start = await _pickDateTime(
-        log?.start ?? DateTime.now().subtract(const Duration(minutes: 15)));
-    if (start == null || !mounted) return;
-    final end = await _pickDateTime(log?.end ?? DateTime.now());
-    if (end == null || !mounted) return;
-    if (!end.isAfter(start)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('End must follow start.')));
+    var id = log?.taskId ?? taskId;
+    final now = DateTime.now();
+    final initialStart =
+        log?.start ?? now.subtract(const Duration(minutes: 15));
+    final initialEnd = log?.end ?? now;
+    final activity = TextEditingController(
+        text: log?.title ?? (id == null ? '' : _title(id)));
+    final notes = TextEditingController(text: log?.notes ?? '');
+    final duration = TextEditingController(
+        text: log?.fixedDurationSeconds != null
+            ? (log!.fixedDurationSeconds! / 60).toString()
+            : '15');
+    var mode = log?.fixedDurationSeconds != null
+        ? 'Duration + start'
+        : (log?.latestStart != null || log?.latestEnd != null)
+            ? 'Approximate ranges'
+            : 'Exact';
+    var uncertainStart = log?.latestStart != null;
+    var uncertainEnd = log?.latestEnd != null;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<bool>(
+      context: context,
+      barrierDismissible: false,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      builder: (dialogContext) => StatefulBuilder(
+          builder: (context, local) => AlertDialog(
+                title: const Text('Record actual activity'),
+                content: SingleChildScrollView(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  DropdownButtonFormField<String>(
+                    value: id ?? '',
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                        labelText: 'Linked task (optional)'),
+                    items: [
+                      const DropdownMenuItem(
+                          value: '', child: Text('No linked task')),
+                      for (final task
+                          in _tasks.where((t) => !t.archived || t.id == id))
+                        DropdownMenuItem(
+                            value: task.id,
+                            child: Text(task.title,
+                                overflow: TextOverflow.ellipsis)),
+                    ],
+                    onChanged: (value) => local(() {
+                      final prior = id;
+                      id = value == '' ? null : value;
+                      if (id != null &&
+                          (activity.text.trim().isEmpty ||
+                              (prior != null &&
+                                  activity.text == _title(prior))))
+                        activity.text = _title(id);
+                    }),
+                  ),
+                  TextField(
+                      controller: activity,
+                      decoration: const InputDecoration(labelText: 'Activity'),
+                      onChanged: (_) => local(() {})),
+                  TextField(
+                      controller: notes,
+                      decoration: const InputDecoration(labelText: 'Notes')),
+                  DropdownButtonFormField<String>(
+                    value: mode,
+                    decoration: const InputDecoration(labelText: 'Timing'),
+                    items: const [
+                      'Exact',
+                      'Approximate ranges',
+                      'Duration + start',
+                      'Duration + end'
+                    ]
+                        .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+                        .toList(),
+                    onChanged: (value) => local(() {
+                      mode = value!;
+                      if (mode == 'Approximate ranges' &&
+                          !uncertainStart &&
+                          !uncertainEnd) {
+                        uncertainStart = true;
+                        uncertainEnd = true;
+                      }
+                    }),
+                  ),
+                  if (mode.startsWith('Duration'))
+                    TextField(
+                        controller: duration,
+                        decoration: const InputDecoration(
+                            labelText: 'Duration (minutes)'),
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        onChanged: (_) => local(() {})),
+                  if (mode == 'Approximate ranges' ||
+                      mode == 'Duration + start')
+                    SwitchListTile(
+                        title: const Text('Uncertain start'),
+                        value: uncertainStart,
+                        onChanged: (v) => local(() => uncertainStart = v)),
+                  if (mode == 'Approximate ranges' || mode == 'Duration + end')
+                    SwitchListTile(
+                        title: const Text('Uncertain end'),
+                        value: uncertainEnd,
+                        onChanged: (v) => local(() => uncertainEnd = v)),
+                ])),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dialogContext, false),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: activity.text.trim().isEmpty
+                          ? null
+                          : () => Navigator.pop(dialogContext, true),
+                      child: const Text('Save')),
+                ],
+              )),
+    );
+    final approved = await navigator.push(route);
+    await route.completed;
+    final title = activity.text.trim(), memo = notes.text.trim();
+    final minutes = double.tryParse(duration.text.trim());
+    activity.dispose();
+    notes.dispose();
+    duration.dispose();
+    if (approved != true || !mounted) return;
+    int? fixedSeconds;
+    if (mode.startsWith('Duration')) {
+      if (minutes == null ||
+          !minutes.isFinite ||
+          minutes <= 0 ||
+          minutes * 60 < 1 ||
+          minutes * 60 > 1000000000) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Enter a positive duration in minutes.')));
+        return;
+      }
+      fixedSeconds = (minutes * 60).round();
+    }
+    DateTime? start, end, latestStart, latestEnd;
+    if (mode == 'Duration + end') {
+      end = await _pickLogTime(initialEnd);
+      if (end == null || !mounted) return;
+      if (uncertainEnd) {
+        latestEnd = await _pickLogTime(log?.latestEnd ?? end);
+        if (latestEnd == null || !mounted) return;
+        latestStart = latestEnd.subtract(Duration(seconds: fixedSeconds!));
+      }
+      start = end.subtract(Duration(seconds: fixedSeconds!));
+    } else {
+      start = await _pickLogTime(initialStart);
+      if (start == null || !mounted) return;
+      if (mode != 'Exact' && uncertainStart) {
+        latestStart = await _pickLogTime(log?.latestStart ?? start);
+        if (latestStart == null || !mounted) return;
+      }
+      if (mode == 'Duration + start') {
+        end = start.add(Duration(seconds: fixedSeconds!));
+        latestEnd = latestStart?.add(Duration(seconds: fixedSeconds));
+      } else {
+        end = await _pickLogTime(initialEnd);
+        if (end == null || !mounted) return;
+        if (mode == 'Approximate ranges' && uncertainEnd) {
+          latestEnd = await _pickLogTime(log?.latestEnd ?? end);
+          if (latestEnd == null || !mounted) return;
+        }
+      }
+    }
+    try {
+      validateInterval(start, end,
+          latestStart: latestStart,
+          latestEnd: latestEnd,
+          fixedSeconds: fixedSeconds);
+    } on ArgumentError catch (error) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content:
+              Text(error.message?.toString() ?? 'Invalid time interval.')));
       return;
     }
     await _perform(() => _store.saveLog(PilotLog(
         id: log?.id ?? newId(),
         taskId: id,
-        title: fields['Activity']!,
-        notes: fields['Notes']!,
+        title: title,
+        notes: memo,
         start: start,
         end: end,
+        latestStart: latestStart,
+        latestEnd: latestEnd,
+        fixedDurationSeconds: fixedSeconds,
+        sessionId: log?.sessionId,
         context: log?.context ?? _currentSession?.mode ?? 'active')));
   }
 
