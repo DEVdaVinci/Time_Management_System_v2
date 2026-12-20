@@ -72,14 +72,17 @@ class ReviewStore {
     final config = await settings();
     final result = <LogAssessment>[];
     await _db.transaction((txn) async {
+      final existingRows = await txn.query('log_assessments');
+      final existing = {
+        for (final row in existingRows)
+          (row['logId'], row['fingerprint']): row['payload'],
+      };
+      final additions = txn.batch();
       for (final log in logs) {
         final revision = jsonEncode(log.toRow());
-        final existing = await txn.query('log_assessments',
-            where: 'logId = ? AND fingerprint = ?',
-            whereArgs: [log.id, revision]);
-        if (existing.isNotEmpty) {
-          result
-              .add(LogAssessment.fromRow(_decode(existing.single['payload'])));
+        final payload = existing[(log.id, revision)];
+        if (payload != null) {
+          result.add(LogAssessment.fromRow(_decode(payload)));
           continue;
         }
         final review = LogAssessment(
@@ -93,13 +96,14 @@ class ReviewStore {
                 definitions: definitions,
                 focusLists: focusLists,
                 settings: config));
-        await txn.insert('log_assessments', {
+        additions.insert('log_assessments', {
           'logId': log.id,
           'fingerprint': revision,
           'payload': jsonEncode(review.toRow())
         });
         result.add(review);
       }
+      await additions.commit(noResult: true);
     });
     return result;
   }

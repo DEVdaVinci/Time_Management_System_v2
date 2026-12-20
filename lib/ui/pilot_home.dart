@@ -74,7 +74,7 @@ class _PilotHomeState extends State<PilotHome> {
     super.initState();
     _subscription = _store.changes.listen((_) => _refresh());
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _currentSession != null) setState(() {});
+      if (mounted && _index == 0 && _currentSession != null) setState(() {});
     });
     _refresh();
   }
@@ -120,7 +120,7 @@ class _PilotHomeState extends State<PilotHome> {
   Future<void> _perform(Future<void> Function() action) async {
     try {
       await action();
-      await _refresh();
+      // The store emits a change after the local transaction commits.
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -204,12 +204,12 @@ class _PilotHomeState extends State<PilotHome> {
               ? Center(
                   child:
                       FilledButton(onPressed: _refresh, child: Text(_error!)))
-              : IndexedStack(index: _index, children: [
-                  _today(),
-                  _taskPage(),
-                  _calendar(),
-                  _logPage(),
-                ]),
+              : switch (_index) {
+                  1 => _taskPage(),
+                  2 => _calendar(),
+                  3 => _logPage(),
+                  _ => _today(),
+                },
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (index) => setState(() => _index = index),
