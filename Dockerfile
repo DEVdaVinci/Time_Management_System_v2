@@ -44,6 +44,7 @@ RUN git config --global --add safe.directory "$FLUTTER_ROOT" \
 
 WORKDIR /workspace
 COPY scripts/verify-android.sh /usr/local/bin/verify-android
-RUN sed -i 's/\r$//' /usr/local/bin/verify-android \
-    && chmod +x /usr/local/bin/verify-android
+COPY scripts/release-android.sh /usr/local/bin/release-android
+RUN sed -i 's/\r$//' /usr/local/bin/verify-android /usr/local/bin/release-android \
+    && chmod +x /usr/local/bin/verify-android /usr/local/bin/release-android
 CMD ["verify-android"]

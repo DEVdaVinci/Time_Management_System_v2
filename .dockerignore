@@ -7,8 +7,14 @@ build
 **/*.jks
 **/*.keystore
 **/*.p12
+**/*.pfx
+**/gha-creds-*.json
+**/*.tms-backup.json
+**/tms-backup.json
+**/time-management-*.json
 **/.env*
 **/*.sqlite*
 **/*.db
 artifacts
+release-artifacts
 Design

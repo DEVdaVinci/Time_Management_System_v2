@@ -23,7 +23,36 @@ Pin external actions to reviewed commit SHAs. Cancel obsolete verification jobs,
 
 Open the repository's Actions tab, select the successful Flutter Android workflow run for the intended commit, and download the artifact. Topic branches and `codex` produce `android-debug-preview-<sha>-attempt-<n>`. An owner push to `main` produces `android-debug-release-staging-<sha>-attempt-<n>`. Each contains `tms-preview.apk`, `SHA256SUMS` and `build-info.txt`. The metadata identifies its architecture, commit, builder and debug signing.
 
-These APKs use debug signing. Runners have separate disposable debug keys, so installing a later preview over an earlier install can fail Android's signature check. Use a disposable profile and test data. Production signing and its protected release environment are future configuration, with no signing secrets in this workflow or repository. The debug artifact staged after an owner promotion is not a signed production release or an automatic phone update.
+Preview APKs use application ID `com.devdavinci.time_management_system.preview` with debug signing. Runners have separate disposable debug keys, so installing a later preview over an earlier preview can fail Android's signature check. Use a disposable profile and test data. The debug artifact staged after an owner promotion is separate from the optional protected signed-release workflow.
+
+## Enable signed Android delivery
+
+The `Android signed release` workflow only runs for `main` and requires repository variable `ENABLE_ANDROID_RELEASE=true`. Leave it unset until signing is configured. In GitHub Settings, create the `android-release` environment and restrict it to `main`. Enable required reviewers or other protection rules supported by your GitHub plan before enabling the repository variable.
+
+Add the following environment secrets through GitHub Settings. Keep a separate safely stored copy of the signing key and passwords. Base64 is transport encoding and does not encrypt the key.
+
+| Secret | Value |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | Base64 of the binary release or Play upload keystore |
+| `ANDROID_STORE_PASSWORD` | Keystore password |
+| `ANDROID_KEY_ALIAS` | Selected signing key alias |
+| `ANDROID_KEY_PASSWORD` | Signing key password |
+
+The workflow verifies that the selected revision is current on `main`, runs the same Docker-backed analysis and tests, builds an ARM64 signed APK and a signed App Bundle, verifies both signatures and checks the APK identity and version. The `android-signed-<version>-<sha>` artifact retains the two binaries, their SHA-256 checksums, signature reports and build metadata for 90 days. It stages files in GitHub Actions without publishing them by default.
+
+Version codes use repository variable `ANDROID_VERSION_CODE_BASE` (default 100000), plus the signed workflow's run number multiplied by 100 and its run attempt. Choose an initial base above any prior distributed version codes and keep it fixed or increase it. Dispatch a new run when replacing an older signed artifact rather than rerunning an outdated attempt. Android and Play reject version-code downgrades, and the Play integration checks all visible existing versions before uploading.
+
+For a local release build, supply the four values `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` in an untracked `android/key.properties`; an absolute keystore path outside the checkout is recommended. Alternatively supply `TMS_KEYSTORE_FILE`, `TMS_STORE_PASSWORD`, `TMS_KEY_ALIAS`, and `TMS_KEY_PASSWORD` through process environment variables. Release tasks fail if credentials or a valid keystore file are absent. Debug builds need no release credentials.
+
+### Optional Google Play internal track
+
+Create the app in Play Console using `com.devdavinci.time_management_system`, configure Play App Signing, complete any required onboarding or initial manual release, and grant a dedicated Google Cloud service account access to upload releases for that app's testing tracks. Enable the Google Play Android Developer API and grant the service account `roles/iam.serviceAccountTokenCreator` on itself so the OAuth token action can request a scoped token.
+
+In the protected GitHub environment add secret `PLAY_SERVICE_ACCOUNT_JSON` with the service account key JSON. Set repository variables `PLAY_SERVICE_ACCOUNT_EMAIL` to its email and `PLAY_PACKAGE_NAME` to the exact app ID. Only after configuring these settings enable `ENABLE_PLAY_INTERNAL=true`.
+
+The optional upload verifies artifact checksums and release metadata, checks version codes against Play, and uses a single Play edit to upload the bundle and set the internal track to a completed release. It checks current `main` again before committing the edit. No other track is modified. If a step fails before commit, the previous published distribution remains in place. The signed downloadable artifacts are already staged even if Play upload fails.
+
+Decide your long-term signing channel before installing an app you intend to update in place. Play App Signing may use a different application signing certificate than your local upload key, so a sideloaded APK signed by that key may not be upgrade-compatible with Play-installed releases. Export user data before changing distribution channel and test a signed upgrade on synthetic records first.
 
 ## Delivery channels
 
