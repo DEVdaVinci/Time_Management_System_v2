@@ -137,7 +137,7 @@ class _PilotHomeState extends State<PilotHome> {
     final source = _store;
     try {
       final logs = source is DayLogQuery
-          ? await source.logsForPeriod(from, through)
+          ? await (source as DayLogQuery).logsForPeriod(from, through)
           : (await source.logs())
               .where((log) =>
                   log.start.isBefore(through) &&
@@ -145,7 +145,7 @@ class _PilotHomeState extends State<PilotHome> {
               .toList();
       if (!mounted || _index != 3 || request != _logRefreshGeneration) return;
       final checkIns = source is DayLogQuery
-          ? await source.checkInsForPeriod(from, through)
+          ? await (source as DayLogQuery).checkInsForPeriod(from, through)
           : (await source.checkIns())
               .where((checkIn) =>
                   !checkIn.createdAt.isBefore(from) &&

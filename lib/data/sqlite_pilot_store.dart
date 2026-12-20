@@ -207,8 +207,9 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
 
   @override
   Future<List<PilotLog>> logsForPeriod(DateTime from, DateTime to) async {
-    if (!from.isBefore(to))
+    if (!from.isBefore(to)) {
       throw ArgumentError('Period end must follow start.');
+    }
     final records = await _db.query('logs',
         where: 'start < ? AND COALESCE(latestEnd, end) > ?',
         whereArgs: [stamp(to), stamp(from)],
@@ -242,8 +243,9 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   @override
   Future<List<PilotCheckIn>> checkInsForPeriod(
       DateTime from, DateTime to) async {
-    if (!from.isBefore(to))
+    if (!from.isBefore(to)) {
       throw ArgumentError('Period end must follow start.');
+    }
     final records = await _db.query('checkins',
         where: 'createdAt >= ? AND createdAt < ?',
         whereArgs: [stamp(from), stamp(to)],
