@@ -12,18 +12,42 @@ class DeviceSettings extends StatefulWidget {
   State<DeviceSettings> createState() => _DeviceSettingsState();
 }
 
-class _DeviceSettingsState extends State<DeviceSettings> {
+class _DeviceSettingsState extends State<DeviceSettings>
+    with WidgetsBindingObserver {
   late Future<Map<String, bool>> status;
+  bool _refreshing = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     status = widget.device.capabilities();
   }
 
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      // The application lifecycle already reconciles cues; only re-read
+      // capabilities here so permission dialogs immediately update this page.
+      setState(() => status = widget.device.capabilities());
+    }
+  }
+
   Future<void> refresh() async {
-    await widget.onRefresh?.call();
-    if (mounted) setState(() => status = widget.device.capabilities());
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      await widget.onRefresh?.call();
+    } finally {
+      _refreshing = false;
+      if (mounted) setState(() => status = widget.device.capabilities());
+    }
   }
 
   @override
@@ -32,7 +56,8 @@ class _DeviceSettingsState extends State<DeviceSettings> {
       appBar: AppBar(title: const Text('Device permissions'), actions: [
         IconButton(
             onPressed: refresh,
-            icon: const Icon(Icons.refresh),
+            icon:
+                const Icon(Icons.refresh, semanticLabel: 'Refresh permissions'),
             tooltip: 'Refresh')
       ]),
       body: FutureBuilder<Map<String, bool>>(
