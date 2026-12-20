@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 import '../data/template_store.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/templates.dart';
+import '../domain/calendar_time.dart';
 
 class TemplateHome extends StatefulWidget {
-  const TemplateHome({super.key, required this.store, required this.pilot});
+  const TemplateHome(
+      {super.key, required this.store, required this.pilot, this.zoneId});
   final TemplateStore store;
   final PilotStore pilot;
+  final String? zoneId;
   @override
   State<TemplateHome> createState() => _TemplateHomeState();
 }
@@ -128,7 +131,8 @@ class _TemplateHomeState extends State<TemplateHome> {
     final result = await Navigator.push<TemplatePreview>(
         context,
         MaterialPageRoute(
-            builder: (_) => _ApplyTemplate(template: template, tasks: tasks)));
+            builder: (_) => _ApplyTemplate(
+                template: template, tasks: tasks, zoneId: widget.zoneId)));
     if (result != null) {
       final saved = await _run(() => widget.store.apply(result));
       if (mounted && saved) _message('Schedule template saved.');
@@ -139,7 +143,8 @@ class _TemplateHomeState extends State<TemplateHome> {
     final result = await Navigator.push<RepeatRule>(
         context,
         MaterialPageRoute(
-            builder: (_) => _RepeatEditor(original: original, tasks: tasks)));
+            builder: (_) => _RepeatEditor(
+                original: original, tasks: tasks, zoneId: widget.zoneId)));
     if (result != null) {
       await _run(() async {
         await widget.store.saveRule(result);
@@ -390,15 +395,18 @@ String _slotTitle(TemplateSlot slot, List<PilotTask> tasks) =>
             : 'Category: ${slot.category}';
 
 class _ApplyTemplate extends StatefulWidget {
-  const _ApplyTemplate({required this.template, required this.tasks});
+  const _ApplyTemplate(
+      {required this.template, required this.tasks, this.zoneId});
   final RoutineTemplate template;
   final List<PilotTask> tasks;
+  final String? zoneId;
   @override
   State<_ApplyTemplate> createState() => _ApplyTemplateState();
 }
 
 class _ApplyTemplateState extends State<_ApplyTemplate> {
   DateTime date = DateTime.now();
+  FoldChoice? fold;
   late int anchor = widget.template.anchorMinute;
   late List<TemplateSlot> slots = [...widget.template.slots];
   late final Map<String, String> selections = {
@@ -412,9 +420,16 @@ class _ApplyTemplateState extends State<_ApplyTemplate> {
   Widget build(BuildContext context) {
     TemplatePreview? preview;
     String? error;
+    WallTimeException? wallIssue;
     try {
       preview = previewTemplate(widget.template, date, widget.tasks, selections,
-          anchorMinute: anchor, order: slots.map((slot) => slot.id).toList());
+          anchorMinute: anchor,
+          order: slots.map((slot) => slot.id).toList(),
+          zoneId: widget.zoneId,
+          foldChoice: fold);
+    } on WallTimeException catch (e) {
+      wallIssue = e;
+      error = e.toString();
     } catch (e) {
       error = e.toString();
     }
@@ -431,15 +446,24 @@ class _ApplyTemplateState extends State<_ApplyTemplate> {
                     initialDate: date,
                     firstDate: DateTime(2000),
                     lastDate: DateTime(2100));
-                if (chosen != null) setState(() => date = chosen);
+                if (chosen != null && mounted)
+                  setState(() {
+                    date = chosen;
+                    fold = null;
+                  });
               }),
           ListTile(
               title: const Text('Anchor time'),
               subtitle: Text(_clock(context, anchor)),
               onTap: () async {
                 final chosen = await _pickClock(context, anchor);
-                if (chosen != null) setState(() => anchor = chosen);
+                if (chosen != null && mounted)
+                  setState(() {
+                    anchor = chosen;
+                    fold = null;
+                  });
               }),
+          if (widget.zoneId != null) Text('Time zone: ${widget.zoneId}'),
           for (var index = 0; index < slots.length; index++) ...[
             Row(children: [
               Expanded(
@@ -477,6 +501,15 @@ class _ApplyTemplateState extends State<_ApplyTemplate> {
           if (error != null)
             Text(error,
                 style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          if (wallIssue?.issue == WallTimeIssue.repeated)
+            OutlinedButton(
+                onPressed: () async {
+                  final issue = wallIssue!;
+                  final choice = await _showFold(context,
+                      resolveWallTime(issue.zoneId, issue.date, issue.minute));
+                  if (choice != null && mounted) setState(() => fold = choice);
+                },
+                child: const Text('Choose earlier or later clock time')),
           if (value != null) ...[
             Text(
                 '${value.occupiedMinutes} / ${value.capacityMinutes} minutes occupied'),
@@ -489,7 +522,7 @@ class _ApplyTemplateState extends State<_ApplyTemplate> {
                       .firstWhere((task) => task.id == block.taskId)
                       .title),
                   subtitle: Text(
-                      '${_clock(context, block.start.hour * 60 + block.start.minute)} – ${_clock(context, block.end.hour * 60 + block.end.minute)}')),
+                      '${_clock(context, block.start.toLocal().hour * 60 + block.start.toLocal().minute)} – ${_clock(context, block.end.toLocal().hour * 60 + block.end.toLocal().minute)}')),
           ],
           FilledButton(
               onPressed: value == null || !value.fits || value.blocks.isEmpty
@@ -501,9 +534,11 @@ class _ApplyTemplateState extends State<_ApplyTemplate> {
 }
 
 class _RepeatEditor extends StatefulWidget {
-  const _RepeatEditor({required this.original, required this.tasks});
+  const _RepeatEditor(
+      {required this.original, required this.tasks, this.zoneId});
   final RepeatRule? original;
   final List<PilotTask> tasks;
+  final String? zoneId;
   @override
   State<_RepeatEditor> createState() => _RepeatEditorState();
 }
@@ -516,6 +551,8 @@ class _RepeatEditorState extends State<_RepeatEditor> {
   late String duration = (widget.original?.minutes ?? 30).toString();
   late Set<int> weekdays = {...?widget.original?.weekdays};
   late bool enabled = widget.original?.enabled ?? true;
+  late final String? zone = widget.original?.zoneId ?? widget.zoneId;
+  late FoldChoice? fold = widget.original?.foldChoice;
   @override
   Widget build(BuildContext context) => Scaffold(
       appBar: AppBar(title: const Text('Recurring task')),
@@ -572,8 +609,18 @@ class _RepeatEditorState extends State<_RepeatEditor> {
             subtitle: Text(_clock(context, minute)),
             onTap: () async {
               final time = await _pickClock(context, minute);
-              if (time != null) setState(() => minute = time);
+              if (time != null && mounted)
+                setState(() {
+                  minute = time;
+                  fold = null;
+                });
             }),
+        if (zone != null)
+          ListTile(
+              title: Text('Time zone: $zone'),
+              subtitle: Text(fold == null
+                  ? 'Uses local clock time; repeated times require your choice.'
+                  : 'Repeated time: ${fold!.name} occurrence')),
         TextFormField(
             initialValue: duration,
             decoration: const InputDecoration(labelText: 'Duration (minutes)'),
@@ -592,17 +639,79 @@ class _RepeatEditorState extends State<_RepeatEditor> {
                     (int.tryParse(duration) ?? 0) <= 0 ||
                     (end != null && localDay(end!).isBefore(localDay(start)))
                 ? null
-                : () => Navigator.pop(
-                    context,
-                    RepeatRule(
-                        id: widget.original?.id ?? newId(),
-                        taskId: taskId!,
-                        startDay: start,
-                        endDay: end,
-                        weekdays: weekdays,
-                        startMinute: minute,
-                        minutes: int.parse(duration),
-                        enabled: enabled)),
+                : _validateAndSave,
             child: const Text('Save recurrence')),
       ]));
+
+  Future<void> _validateAndSave() async {
+    final id = widget.original?.id ?? newId();
+    RepeatRule make() => RepeatRule(
+        id: id,
+        taskId: taskId!,
+        startDay: start,
+        endDay: end,
+        weekdays: weekdays,
+        startMinute: minute,
+        minutes: int.parse(duration),
+        enabled: enabled,
+        zoneId: zone,
+        foldChoice: fold);
+    final selectedZone = zone;
+    if (selectedZone != null && enabled) {
+      try {
+        final today = dateInZone(selectedZone, DateTime.now());
+        final startCivil = civilDay(start);
+        final first = startCivil.isAfter(today) ? startCivil : today;
+        final through = addCivilDays(first, 366);
+        var check = make().expandWithIssues(first, through);
+        final gap = check.issues
+            .where((item) => item.issue == WallTimeIssue.gap)
+            .firstOrNull;
+        if (gap != null) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(gap.toString())));
+          return;
+        }
+        final repeated = check.issues
+            .where((item) => item.issue == WallTimeIssue.repeated)
+            .firstOrNull;
+        if (repeated != null) {
+          final choice = await _showFold(context,
+              resolveWallTime(repeated.zoneId, repeated.date, repeated.minute));
+          if (choice == null || !mounted) return;
+          setState(() => fold = choice);
+          check = make().expandWithIssues(first, through);
+          if (check.issues.isNotEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(check.issues.first.toString())));
+            return;
+          }
+        }
+      } catch (error) {
+        if (mounted)
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(error.toString())));
+        return;
+      }
+    }
+    if (mounted) Navigator.pop(context, make());
+  }
 }
+
+Future<FoldChoice?> _showFold(
+        BuildContext context, WallTimeResolution resolved) =>
+    showDialog<FoldChoice>(
+        context: context,
+        builder: (context) => SimpleDialog(
+                title: const Text('This clock time occurs twice'),
+                children: [
+                  Text('${dateKey(resolved.date)} · ${resolved.zoneId}'),
+                  for (var index = 0;
+                      index < resolved.candidates.length;
+                      index++)
+                    SimpleDialogOption(
+                        onPressed: () => Navigator.pop(context,
+                            index == 0 ? FoldChoice.earlier : FoldChoice.later),
+                        child: Text(
+                            '${index == 0 ? 'Earlier' : 'Later'} · ${resolved.candidates[index].abbreviation} ${resolved.candidates[index].offsetLabel}')),
+                ]));

@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 import '../domain/pilot_store.dart' hide Row;
+import '../domain/calendar_time.dart';
 import 'calendar_grid.dart';
 
 /// The daily-use shell. Every screen reads the same persisted store.
@@ -17,7 +19,8 @@ class PilotHome extends StatefulWidget {
       this.onReview,
       this.onAlarms,
       this.onCheckIn,
-      this.onBackup});
+      this.onBackup,
+      this.zoneId});
 
   final PilotStore store;
   final VoidCallback? onVoice;
@@ -28,6 +31,7 @@ class PilotHome extends StatefulWidget {
   final VoidCallback? onAlarms;
   final VoidCallback? onCheckIn;
   final VoidCallback? onBackup;
+  final String? zoneId;
 
   @override
   State<PilotHome> createState() => _PilotHomeState();
@@ -936,17 +940,83 @@ class _PilotHomeState extends State<PilotHome> {
         onTap: () => _editBlock(block: block),
       ));
 
-  Future<DateTime?> _pickDateTime(DateTime initial) async {
+  Future<DateTime?> _pickDateTime(DateTime initial, {String? zoneId}) async {
+    final zone = zoneId ?? widget.zoneId;
+    DateTime civil = initial.toLocal();
+    if (zone != null) {
+      try {
+        initializeCalendarTime();
+        civil = tz.TZDateTime.from(initial, tz.getLocation(zone));
+      } catch (error) {
+        if (mounted)
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Could not open time zone: $error')));
+        return null;
+      }
+    }
+    if (!mounted) return null;
     final day = await showDatePicker(
         context: context,
-        initialDate: initial,
+        initialDate: DateTime(civil.year, civil.month, civil.day),
         firstDate: DateTime(2000),
         lastDate: DateTime(2100));
     if (day == null || !mounted) return null;
-    final time = await showTimePicker(
-        context: context, initialTime: TimeOfDay.fromDateTime(initial));
-    if (time == null) return null;
-    return DateTime(day.year, day.month, day.day, time.hour, time.minute);
+    var initialTime = TimeOfDay.fromDateTime(civil);
+    while (mounted) {
+      final picked = await showTimePicker(
+          context: context,
+          initialTime: initialTime,
+          helpText: zone == null ? 'Enter time' : 'Enter time in $zone');
+      if (picked == null || !mounted) return null;
+      initialTime = picked;
+      if (zone == null)
+        return DateTime(
+            day.year, day.month, day.day, picked.hour, picked.minute);
+      try {
+        final resolved =
+            resolveWallTime(zone, day, picked.hour * 60 + picked.minute);
+        if (resolved.isGap) {
+          await showDialog<void>(
+              context: context,
+              builder: (context) => AlertDialog(
+                      title: const Text('That time does not exist'),
+                      content: Text(
+                          'The clock changes in $zone at this time. Choose another time.'),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('Choose again'))
+                      ]));
+          continue;
+        }
+        FoldChoice? fold;
+        if (resolved.isRepeated) {
+          fold = await showDialog<FoldChoice>(
+              context: context,
+              builder: (context) => SimpleDialog(
+                      title: const Text('This time occurs twice'),
+                      children: [
+                        for (var i = 0; i < resolved.candidates.length; i++)
+                          SimpleDialogOption(
+                              onPressed: () => Navigator.pop(
+                                  context,
+                                  i == 0
+                                      ? FoldChoice.earlier
+                                      : FoldChoice.later),
+                              child: Text(
+                                  '${i == 0 ? 'Earlier' : 'Later'} · ${resolved.candidates[i].abbreviation} ${resolved.candidates[i].offsetLabel}')),
+                      ]));
+          if (fold == null || !mounted) return null;
+        }
+        return resolved.choose(fold: fold).toLocal();
+      } catch (error) {
+        if (mounted)
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Could not resolve local time: $error')));
+        return null;
+      }
+    }
+    return null;
   }
 
   Future<void> _editBlock(
@@ -966,20 +1036,24 @@ class _PilotHomeState extends State<PilotHome> {
                   child: const Text('Flexible start and end ranges')),
             ]));
     if (flexible == null || !mounted) return;
-    final date = await _pickDateTime(initial ?? block?.start ?? _calendarDate);
+    final zone = block?.zoneId ?? widget.zoneId;
+    final date = await _pickDateTime(initial ?? block?.start ?? _calendarDate,
+        zoneId: zone);
     if (date == null || !mounted) return;
-    final end =
-        await _pickDateTime(block?.end ?? date.add(const Duration(hours: 1)));
+    final end = await _pickDateTime(
+        block?.end ?? date.add(const Duration(hours: 1)),
+        zoneId: zone);
     if (end == null || !mounted) return;
     DateTime? latestStart, latestEnd;
     if (flexible) {
       ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Choose latest possible start.')));
-      latestStart = await _pickDateTime(block?.latestStart ?? date);
+      latestStart =
+          await _pickDateTime(block?.latestStart ?? date, zoneId: zone);
       if (latestStart == null || !mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Choose latest possible end.')));
-      latestEnd = await _pickDateTime(block?.latestEnd ?? end);
+      latestEnd = await _pickDateTime(block?.latestEnd ?? end, zoneId: zone);
       if (latestEnd == null || !mounted) return;
     }
     if (!end.isAfter(date) ||
@@ -1076,7 +1150,8 @@ class _PilotHomeState extends State<PilotHome> {
         contextLabel: contextLabel,
         allowedTaskIds: allowedTasks.toList(),
         allowedCategories: allowedCategories.toList(),
-        unrestricted: unrestricted)));
+        unrestricted: unrestricted,
+        zoneId: zone)));
   }
 
   Widget _logPage() {
