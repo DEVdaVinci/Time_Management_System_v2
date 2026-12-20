@@ -106,8 +106,9 @@ class _PilotHomeState extends State<PilotHome> {
     _subscription = _store.changes.listen((_) => _refresh());
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _index == 0 && _currentSession != null) setState(() {});
-      if (mounted && DateTime.now().second % 15 == 0)
+      if (mounted && DateTime.now().second % 15 == 0) {
         unawaited(_checkPending());
+      }
     });
     _refresh();
   }
@@ -330,8 +331,9 @@ class _PilotHomeState extends State<PilotHome> {
                 : age >= 15
                     ? 15
                     : 0;
-        if (time > 0 && age <= 120 && _reminded.add('${entry.key}:$time'))
+        if (time > 0 && age <= 120 && _reminded.add('${entry.key}:$time')) {
           alert = true;
+        }
       }
       if (alert && ModalRoute.of(context)?.isCurrent == true) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -885,9 +887,7 @@ class _PilotHomeState extends State<PilotHome> {
                           .toSet()
                           .toList(),
                   (value) => setState(() => _categoryFilter = value),
-                  display: _organization == null
-                      ? null
-                      : _organization!.categoryPath),
+                  display: _organization?.categoryPath),
               _filterChip(
                   'Tag',
                   _tagFilter,
@@ -1185,14 +1185,16 @@ class _PilotHomeState extends State<PilotHome> {
       } else {
         await _store.convertCapture(capture.id, next);
       }
-      if (assignment != null)
+      if (assignment != null) {
         await widget.organization?.saveAssignment(assignment!);
+      }
       return SelectableObject(
           ref: ref, title: next.title, subtitle: next.description);
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Could not save task: $error')));
+      }
       return null;
     }
   }
@@ -1695,8 +1697,9 @@ class _PilotHomeState extends State<PilotHome> {
               : LogSubject(_title(taskId), taskId: taskId),
           mode: _currentSession?.mode ?? 'active',
           title: log == null ? 'Log past activity' : 'Edit activity');
-      if (result != null && mounted)
+      if (result != null && mounted) {
         await _perform(() => _store.saveLog(result));
+      }
       return;
     }
     var id = log?.taskId ?? taskId;

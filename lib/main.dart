@@ -38,7 +38,9 @@ Future<void> main() async {
       zoneId = null;
       // Typed local scheduling remains usable on platforms without the channel.
     }
-    final cues = CueCoordinator(store, device, alarms: store.alarms)..start();
+    final cues = CueCoordinator(store, device,
+        alarms: store.alarms, tracking: store.tracking)
+      ..start();
     final appearance = await store.appearance.load();
     runApp(TimeManagementApp(
         store: store,
@@ -358,12 +360,13 @@ class _TimeManagementAppState extends State<TimeManagementApp>
                     store: widget.store.review,
                     pilot: widget.store,
                     planning: widget.store.planning,
+                    loadOrganization: widget.store.organization.snapshot,
                     definitionForLog: (log) => log.definitionId,
                     loadSleep: () async =>
                         (await widget.store.tracking.sleepSessions())
                             .map((s) => InsightSleep(bedtime: s.bedtime, wakeAt: s.wakeAt, canceled: s.canceled, interruptions: s.interruptions.where((i) => i.end != null || s.wakeAt != null).map((i) => InsightSpan(i.start, i.end ?? s.wakeAt!)).toList()))
                             .toList()))),
-            onTemplates: () => navigator.currentState?.push(MaterialPageRoute<void>(builder: (_) => TemplateHome(store: widget.store.templates, pilot: widget.store, zoneId: _currentZoneId))),
+            onTemplates: () => navigator.currentState?.push(MaterialPageRoute<void>(builder: (_) => TemplateHome(store: widget.store.templates, pilot: widget.store, organization: widget.store.organization, zoneId: _currentZoneId))),
             onDeviceSettings: () {
               navigator.currentState?.push(MaterialPageRoute<void>(
                   builder: (_) => DeviceSettings(

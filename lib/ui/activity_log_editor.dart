@@ -4,9 +4,11 @@ import '../domain/pilot_store.dart';
 import 'log_time_field.dart';
 
 class LogSubject {
-  const LogSubject(this.title, {this.taskId, this.definitionId});
+  const LogSubject(this.title,
+      {this.taskId, this.definitionId, this.notes = ''});
   final String title;
   final String? taskId, definitionId;
+  final String notes;
   bool get provisional => taskId == null && definitionId == null;
 }
 
@@ -105,8 +107,12 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
 
   void _durationChanged(String text) {
     final amount = double.tryParse(text);
-    if (amount == null || !amount.isFinite || amount <= 0 || amount > 10000000)
+    if (amount == null ||
+        !amount.isFinite ||
+        amount <= 0 ||
+        amount > 10000000) {
       return;
+    }
     setState(() {
       _start = _end.subtract(Duration(seconds: (amount * 60).round()));
       if (_latestStart.isBefore(_start)) _latestStart = _start;
@@ -172,11 +178,12 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
                                   await widget.choose(context, false);
                               if (selected != null &&
                                   selected.isNotEmpty &&
-                                  mounted)
+                                  mounted) {
                                 setState(() {
                                   _subject = selected.single;
                                   _title.text = _subject!.title;
                                 });
+                              }
                             }),
                         TextFormField(
                             controller: _title,
@@ -229,8 +236,9 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
                             value: _approximateStart,
                             onChanged: (value) => setState(() {
                                   _approximateStart = value;
-                                  if (_latestStart.isBefore(_start))
+                                  if (_latestStart.isBefore(_start)) {
                                     _latestStart = _start;
+                                  }
                                 })),
                         if (_approximateStart)
                           LogTimeField(
@@ -244,8 +252,9 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
                             value: _approximateEnd,
                             onChanged: (value) => setState(() {
                                   _approximateEnd = value;
-                                  if (_latestEnd.isBefore(_end))
+                                  if (_latestEnd.isBefore(_end)) {
                                     _latestEnd = _end;
+                                  }
                                 })),
                         if (_approximateEnd)
                           LogTimeField(

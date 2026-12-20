@@ -34,14 +34,27 @@ class _LogTimeFieldState extends State<LogTimeField> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _use24 = MediaQuery.of(context).alwaysUse24HourFormat;
-    _sync();
+    final use24 = MediaQuery.of(context).alwaysUse24HourFormat;
+    if (_hour.text.isEmpty && _minute.text.isEmpty) {
+      _use24 = use24;
+      _sync();
+    } else if (_use24 != use24) {
+      _use24 = use24;
+      _scheduleSync();
+    }
   }
 
   @override
   void didUpdateWidget(covariant LogTimeField oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.value != widget.value) _sync();
+    if (oldWidget.value != widget.value) _scheduleSync();
+  }
+
+  void _scheduleSync() {
+    final expected = widget.value;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.value == expected) setState(_sync);
+    });
   }
 
   void _sync() {

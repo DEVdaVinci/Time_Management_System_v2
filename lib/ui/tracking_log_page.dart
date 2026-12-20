@@ -32,6 +32,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
   List<PilotCheckIn> _checkIns = [];
   List<SleepEvent> _events = [];
   List<WakingDay> _days = [];
+  List<SleepSession> _sleepSessions = [];
   final Set<String> _selected = {};
   DateTime _day = DateTime.now();
   WakingDay? _wakingDay;
@@ -71,7 +72,11 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
     _through = DateTime(_day.year, _day.month, _day.day + 1);
     _subscription = widget.store.changes.listen((_) => _refresh());
     _clock = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (mounted && _current.isNotEmpty) setState(() {});
+      if (mounted && (_current.isNotEmpty || _sleeping)) {
+        setState(() {
+          if (_wakingDay != null && _wakingDay!.end == null) _through = _now;
+        });
+      }
     });
     _refresh();
   }
@@ -127,6 +132,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
         _prefs = prefs;
         _current = current;
         _events = events;
+        _sleepSessions = deriveSleepSessions(events);
         _days = days;
         _wakingDay = day;
         _from = from;
@@ -138,11 +144,12 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
         _loading = false;
       });
     } catch (e) {
-      if (mounted && request == _request)
+      if (mounted && request == _request) {
         setState(() {
           _loading = false;
           _error = 'Could not load activity log: $e';
         });
+      }
     }
   }
 
@@ -151,9 +158,10 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
       await operation();
       await _refresh();
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('Could not save: $e')));
+      }
     }
   }
 
@@ -191,16 +199,23 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
 
   Future<LogSubject?> _quickCapture() async {
     String title = '';
+    String notes = '';
     return showDialog<LogSubject>(
         context: context,
         builder: (context) => StatefulBuilder(
             builder: (context, update) => AlertDialog(
                     title: const Text('Quick capture'),
-                    content: TextField(
-                        autofocus: true,
-                        decoration: const InputDecoration(
-                            labelText: 'What are you doing?'),
-                        onChanged: (v) => update(() => title = v.trim())),
+                    content: Column(mainAxisSize: MainAxisSize.min, children: [
+                      TextField(
+                          autofocus: true,
+                          decoration: const InputDecoration(
+                              labelText: 'What are you doing?'),
+                          onChanged: (v) => update(() => title = v.trim())),
+                      TextField(
+                          decoration: const InputDecoration(
+                              labelText: 'Notes (optional)'),
+                          onChanged: (v) => notes = v.trim()),
+                    ]),
                     actions: [
                       TextButton(
                           onPressed: () => Navigator.pop(context),
@@ -208,7 +223,8 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
                       FilledButton(
                           onPressed: title.isEmpty
                               ? null
-                              : () => Navigator.pop(context, LogSubject(title)),
+                              : () => Navigator.pop(
+                                  context, LogSubject(title, notes: notes)),
                           child: const Text('Start'))
                     ])));
   }
@@ -275,6 +291,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
               taskId: item.taskId,
               definitionId: item.definitionId,
               startedAt: at,
+              notes: item.notes,
               context: widget.mode)
       ], endIds: endIds);
     });
@@ -320,6 +337,13 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
                                       _current.isNotEmpty)
                                     Text(
                                         'Ends ${_current.length} current activities at this time.'),
+                                  if (kind == SleepEventKind.bedtime &&
+                                      (_prefs?.reminderEnabled ?? true) &&
+                                      (_logs.any(_provisional) ||
+                                          _current
+                                              .any((item) => item.provisional)))
+                                    const Text(
+                                        'You have unlinked activity to review before the day ends.'),
                                   LogTimeField(
                                       label: 'Time',
                                       value: at,
@@ -332,14 +356,21 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
                           child: const Text('Cancel')),
                       FilledButton(
                           onPressed: () {
-                            if (form.currentState?.validate() == true)
+                            if (form.currentState?.validate() == true) {
                               Navigator.pop(context, true);
+                            }
                           },
                           child: const Text('Record'))
                     ])));
     if (approved != true || !mounted) return;
-    await _perform(() => widget.tracking
-        .recordSleepEvent(SleepEvent(id: newId(), kind: kind, at: at)));
+    await _perform(() async {
+      await widget.tracking
+          .recordSleepEvent(SleepEvent(id: newId(), kind: kind, at: at));
+      if (kind == SleepEventKind.wake) {
+        _wakingDay = null;
+        _day = _date(at);
+      }
+    });
   }
 
   Widget _currentCard() => Card(
@@ -407,6 +438,13 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
               Text(_interrupted
                   ? 'Sleep interrupted'
                   : 'Sleep phase in progress'),
+            if (_sleepSessions.where((session) => !session.canceled).lastOrNull
+                case final session?) ...[
+              Text(
+                  '${session.isActive ? 'Current' : 'Last'} sleep phase · ${_duration((session.wakeAt ?? _now).difference(session.bedtime))}'),
+              Text(
+                  '${_duration(session.durationThrough(_now))} sleep excluding ${session.interruptions.length} interruptions'),
+            ],
             Wrap(spacing: 8, runSpacing: 4, children: [
               if (!_sleeping)
                 OutlinedButton.icon(
@@ -449,9 +487,36 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
   DateTime _clipStart(DateTime d) => d.isBefore(_from) ? _from : d;
   DateTime _clipEnd(DateTime d) => d.isAfter(_through) ? _through : d;
 
+  List<PilotLog> get _timelineLogs => [
+        ..._logs,
+        for (final activity in _current.where(
+            (a) => a.startedAt.isBefore(_through) && _now.isAfter(_from)))
+          PilotLog(
+              id: activity.id,
+              title: activity.title,
+              taskId: activity.taskId,
+              definitionId: activity.definitionId,
+              start: activity.startedAt,
+              end: _now,
+              context: activity.context,
+              notes: activity.notes),
+      ];
+
+  bool _running(PilotLog log) =>
+      _current.any((activity) => activity.id == log.id);
+
+  void _openTimeline(PilotLog log) {
+    final current = _current.where((a) => a.id == log.id).firstOrNull;
+    if (current == null) {
+      _past(existing: log);
+    } else {
+      _linkCurrent(current);
+    }
+  }
+
   List<Widget> _compactTimeline(List<SleepEvent> events) {
     final boundaries = <DateTime>{
-      for (final log in _logs.where((l) => !_approximate(l))) ...[
+      for (final log in _timelineLogs.where((l) => !_approximate(l))) ...[
         _clipStart(log.start),
         _clipEnd(log.end)
       ],
@@ -464,7 +529,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
       final next = i + 1 < boundaries.length ? boundaries[i + 1] : null;
       final logs = next == null
           ? <PilotLog>[]
-          : _logs
+          : _timelineLogs
               .where((l) =>
                   !_approximate(l) &&
                   l.start.isBefore(next) &&
@@ -489,12 +554,13 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
                 dense: true,
                 title: Text(log.title),
                 subtitle: Text(
-                    '${_duration(log.end.difference(log.start))}${_provisional(log) ? ' · Needs a link' : ''}'),
-                onTap: () => _past(existing: log))));
+                    '${_duration(log.end.difference(log.start))}${_running(log) ? ' · Current' : ''}${_provisional(log) ? ' · Needs a link' : ''}'),
+                onTap: () => _openTimeline(log))));
       }
-      if (next != null && logs.isEmpty)
+      if (next != null && logs.isEmpty) {
         rows.add(const Padding(
             padding: EdgeInsets.all(8), child: Text('No activity recorded')));
+      }
     }
     for (final log in _logs.where(_approximate)) {
       rows.add(ListTile(
@@ -519,7 +585,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
     final full = _through.difference(_from).inMinutes;
     final interval = _prefs?.intervalMinutes ?? 15;
     final scale = (36.0 / interval).clamp(0.2, 8.0).toDouble();
-    final logs = _logs.where((l) => !_approximate(l)).toList()
+    final logs = _timelineLogs.where((l) => !_approximate(l)).toList()
       ..sort((a, b) => a.start.compareTo(b.start));
     final lanes = <DateTime>[];
     final laneFor = <String, int>{};
@@ -574,7 +640,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
                               color: scheme.secondaryContainer,
                               borderRadius: BorderRadius.circular(4),
                               child: InkWell(
-                                  onTap: () => _past(existing: log),
+                                  onTap: () => _openTimeline(log),
                                   child: ClipRect(
                                       child: Padding(
                                           padding: const EdgeInsets.all(3),
@@ -602,12 +668,13 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
   @override
   Widget build(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_error != null)
+    if (_error != null) {
       return Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
         Text(_error!),
         TextButton(onPressed: _refresh, child: const Text('Retry'))
       ]));
+    }
     final events = _events
         .where((e) => !e.at.isBefore(_from) && !e.at.isAfter(_through))
         .toList();
