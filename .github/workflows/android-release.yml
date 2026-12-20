@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-24.04
     environment: android-release
     timeout-minutes: 90
+    outputs:
+      version_code: ${{ steps.version.outputs.code }}
     steps:
       - name: Checkout owner-promoted revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,3 +99,35 @@ jobs:
         run: |
           (cd release-artifacts && sha256sum --check SHA256SUMS)
           python3 scripts/publish-play-internal.py
+  github-release:
+    if: github.ref == 'refs/heads/main' && vars.ENABLE_GITHUB_RELEASE == 'true'
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ANDROID_VERSION_CODE: ${{ needs.release.outputs.version_code }}
+    steps:
+      - name: Download verified release artifact
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "android-signed-${ANDROID_VERSION_CODE}-${GITHUB_SHA}" --dir release-artifacts
+          (cd release-artifacts && sha256sum --check SHA256SUMS)
+          grep -Fx "revision=${GITHUB_SHA}" release-artifacts/build-info.txt
+          grep -Fx "version_code=${ANDROID_VERSION_CODE}" release-artifacts/build-info.txt
+          grep ' tms-arm64.apk$' release-artifacts/SHA256SUMS > release-artifacts/APK-SHA256SUMS
+      - name: Publish signed Android update
+        run: |
+          set -euo pipefail
+          current="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
+          test "$current" = "$GITHUB_SHA" || { echo 'Main has moved; dispatch the current revision.'; exit 1; }
+          tag="android-${ANDROID_VERSION_CODE}"
+          latest="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft == false) | .tagName | select(test("^android-[0-9]+$")) | sub("android-"; "") | tonumber] | max // 0')"
+          test "$ANDROID_VERSION_CODE" -gt "$latest" || { echo 'An equal or newer Android release already exists.'; exit 1; }
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "Time Management ${ANDROID_VERSION_CODE}" --notes "Verified Android update for ${GITHUB_SHA}." \
+            release-artifacts/tms-arm64.apk release-artifacts/APK-SHA256SUMS release-artifacts/build-info.txt

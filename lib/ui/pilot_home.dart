@@ -6,6 +6,17 @@ import 'package:timezone/timezone.dart' as tz;
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/review.dart';
 import '../domain/calendar_time.dart';
+import '../data/tracking_store.dart';
+import '../data/organization_store.dart';
+import '../data/planning_store.dart';
+import '../domain/planning.dart';
+import '../domain/tracking.dart';
+import 'activity_log_editor.dart';
+import 'tracking_log_page.dart';
+import 'object_selector.dart';
+import 'organization_home.dart';
+import 'planning_home.dart';
+import 'feature_directory.dart';
 import 'calendar_grid.dart';
 
 /// The daily-use shell. Every screen reads the same persisted store.
@@ -22,6 +33,11 @@ class PilotHome extends StatefulWidget {
       this.onCheckIn,
       this.onBackup,
       this.onAppearance,
+      this.onOrganization,
+      this.onInsights,
+      this.tracking,
+      this.organization,
+      this.planning,
       this.zoneId,
       this.loadReviewSettings});
 
@@ -35,6 +51,10 @@ class PilotHome extends StatefulWidget {
   final VoidCallback? onCheckIn;
   final VoidCallback? onBackup;
   final VoidCallback? onAppearance;
+  final VoidCallback? onOrganization, onInsights;
+  final TrackingStore? tracking;
+  final OrganizationStore? organization;
+  final PlanningStore? planning;
   final String? zoneId;
   final Future<ReviewSettings> Function()? loadReviewSettings;
 
@@ -72,6 +92,11 @@ class _PilotHomeState extends State<PilotHome> {
   List<PilotReminder> _reminders = [];
   StreamSubscription<void>? _subscription;
   Timer? _clock;
+  OrganizationSnapshot? _organization;
+  final Set<String> _reminded = {};
+  List<CurrentActivity> _currentActivities = [];
+  int _pendingCount = 0;
+  bool _checkingPending = false;
 
   PilotStore get _store => widget.store;
 
@@ -81,6 +106,8 @@ class _PilotHomeState extends State<PilotHome> {
     _subscription = _store.changes.listen((_) => _refresh());
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted && _index == 0 && _currentSession != null) setState(() {});
+      if (mounted && DateTime.now().second % 15 == 0)
+        unawaited(_checkPending());
     });
     _refresh();
   }
@@ -95,13 +122,16 @@ class _PilotHomeState extends State<PilotHome> {
 
   Future<void> _refresh() async {
     final request = ++_refreshGeneration;
-    if (_index == 3) unawaited(_refreshLogs());
+    if (_index == 3 && widget.tracking == null) unawaited(_refreshLogs());
     try {
       final tasks = await _store.tasks();
       final captures = await _store.captures();
       final blocks = await _store.blocks();
       final sessions = await _store.sessions();
       final reminders = await _store.reminders();
+      final organization = await widget.organization?.snapshot();
+      final currentActivities =
+          await widget.tracking?.currentActivities() ?? <CurrentActivity>[];
       if (!mounted || request != _refreshGeneration) return;
       setState(() {
         _tasks = tasks;
@@ -109,9 +139,12 @@ class _PilotHomeState extends State<PilotHome> {
         _blocks = blocks;
         _sessions = sessions;
         _reminders = reminders;
+        _organization = organization;
+        _currentActivities = currentActivities;
         _loading = false;
         _error = null;
       });
+      unawaited(_checkPending());
     } catch (error) {
       if (!mounted || request != _refreshGeneration) return;
       setState(() {
@@ -170,7 +203,7 @@ class _PilotHomeState extends State<PilotHome> {
   void _navigate(int index) {
     if (_index == index) return;
     setState(() => _index = index);
-    if (index == 3) {
+    if (index == 3 && widget.tracking == null) {
       unawaited(_refreshLogs(reset: true));
     } else {
       ++_logRefreshGeneration;
@@ -193,6 +226,122 @@ class _PilotHomeState extends State<PilotHome> {
           SnackBar(content: Text('Could not save: $error')),
         );
       }
+    }
+  }
+
+  Future<List<SelectableObject>> _selectableObjects() async {
+    final tasks = await _store.tasks();
+    final definitions =
+        await widget.planning?.definitions() ?? <WorkDefinition>[];
+    return [
+      for (final task in tasks.where((t) => !t.archived))
+        SelectableObject(
+            ref: ObjectRef(OrganizationKind.task, task.id),
+            title: task.title,
+            subtitle: task.description),
+      for (final definition in definitions.where((d) => !d.archived))
+        SelectableObject(
+            ref: ObjectRef(
+                definition.kind == WorkKind.action
+                    ? OrganizationKind.action
+                    : OrganizationKind.activity,
+                definition.id),
+            title: definition.title,
+            subtitle: definition.description),
+    ];
+  }
+
+  Future<List<LogSubject>?> _chooseLogSubjects(
+      BuildContext selectorContext, bool multiple) async {
+    final objects = await _selectableObjects();
+    final organization =
+        await widget.organization?.snapshot() ?? const OrganizationSnapshot();
+    if (!selectorContext.mounted) return null;
+    final selected = await showObjectSelector(selectorContext,
+        objects: objects,
+        organization: organization,
+        multiple: multiple,
+        title: 'Choose activity',
+        allowedKinds: const {
+          OrganizationKind.task,
+          OrganizationKind.activity,
+          OrganizationKind.action
+        }, onCreate: (kind) async {
+      if (kind == OrganizationKind.task) return _editTask();
+      if (widget.planning == null || !selectorContext.mounted) return null;
+      return createWorkDefinition(selectorContext,
+          store: widget.planning!,
+          pilot: _store,
+          organization: widget.organization,
+          kind: kind == OrganizationKind.action
+              ? WorkKind.action
+              : WorkKind.activity);
+    });
+    if (selected == null) return null;
+    final available = await _selectableObjects();
+    return [
+      for (final ref in selected)
+        for (final item in available.where((o) => o.ref == ref))
+          LogSubject(item.title,
+              taskId: ref.kind == OrganizationKind.task ? ref.id : null,
+              definitionId: ref.kind == OrganizationKind.task ? null : ref.id)
+    ];
+  }
+
+  Future<void> _checkPending({bool transition = false}) async {
+    if (_checkingPending || widget.tracking == null) return;
+    _checkingPending = true;
+    try {
+      final preferences = await widget.tracking!.preferences();
+      final now = DateTime.now();
+      final days = preferences.dayMode == TrackingDayMode.waking
+          ? await widget.tracking!.wakingDays(through: now)
+          : <WakingDay>[];
+      final from = days.isNotEmpty ? days.last.start : _day(now);
+      final store = _store;
+      final logs = store is DayLogQuery
+          ? await (store as DayLogQuery)
+              .logsForPeriod(from, now.add(const Duration(seconds: 1)))
+          : await store.logs();
+      final pending = logs
+          .where((log) =>
+              log.taskId == null &&
+              log.definitionId == null &&
+              !log.end.isBefore(from) &&
+              !log.end.isAfter(now))
+          .toList();
+      final current = await widget.tracking!.currentActivities();
+      final candidates = <String, DateTime>{
+        for (final log in pending) log.id: log.end,
+        for (final value in current.where((item) => item.provisional))
+          value.id: value.startedAt
+      };
+      if (!mounted) return;
+      setState(() =>
+          _pendingCount = preferences.reminderEnabled ? candidates.length : 0);
+      if (!preferences.reminderEnabled || candidates.isEmpty) return;
+      var alert = transition;
+      for (final entry in candidates.entries) {
+        final age = now.difference(entry.value).inMinutes;
+        final time = age >= 60
+            ? 60
+            : age >= 30
+                ? 30
+                : age >= 15
+                    ? 15
+                    : 0;
+        if (time > 0 && age <= 120 && _reminded.add('${entry.key}:$time'))
+          alert = true;
+      }
+      if (alert && ModalRoute.of(context)?.isCurrent == true) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:
+                Text('${candidates.length} activities need a linked object.'),
+            action: SnackBarAction(
+                label: 'Review', onPressed: () => _navigate(3))));
+      }
+    } catch (_) {/* The log page retains its own retry state. */} finally {
+      _checkingPending = false;
     }
   }
 
@@ -261,6 +410,10 @@ class _PilotHomeState extends State<PilotHome> {
             icon:
                 const Icon(Icons.settings_outlined, semanticLabel: 'Settings'),
           ),
+          IconButton(
+              tooltip: 'All features',
+              onPressed: _showDirectory,
+              icon: const Icon(Icons.apps)),
           const SizedBox(width: 6),
         ],
       ),
@@ -273,7 +426,14 @@ class _PilotHomeState extends State<PilotHome> {
               : switch (_index) {
                   1 => _taskPage(),
                   2 => _calendar(),
-                  3 => _logPage(),
+                  3 => widget.tracking == null
+                      ? _logPage()
+                      : TrackingLogPage(
+                          store: _store,
+                          tracking: widget.tracking!,
+                          choose: _chooseLogSubjects,
+                          onCheckIn: widget.onCheckIn ?? _checkIn,
+                          mode: _currentSession?.mode ?? 'active'),
                   _ => _today(),
                 },
       bottomNavigationBar: NavigationBar(
@@ -445,6 +605,23 @@ class _PilotHomeState extends State<PilotHome> {
         ),
       ),
       const SizedBox(height: 14),
+      if (widget.tracking != null)
+        Card(
+            child: ListTile(
+                leading: const Icon(Icons.history),
+                title: Text(_currentActivities.isEmpty
+                    ? 'Activity log'
+                    : '${_currentActivities.length} current activities'),
+                subtitle: Text(_currentActivities.isEmpty
+                    ? 'Start or record activity'
+                    : _currentActivities.map((item) => item.title).join(' · ')),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _navigate(3))),
+      if (_pendingCount > 0)
+        ListTile(
+            leading: const Icon(Icons.link_off),
+            title: Text('$_pendingCount activities need a link'),
+            onTap: () => _navigate(3)),
       Wrap(spacing: 10, runSpacing: 10, children: [
         OutlinedButton.icon(
             onPressed: _editTask,
@@ -482,21 +659,41 @@ class _PilotHomeState extends State<PilotHome> {
     return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')} remaining';
   }
 
-  Future<String?> _chooseTask(String title) => showDialog<String>(
-        context: context,
-        builder: (context) => SimpleDialog(
-          title: Text(title),
-          children: [
-            if (_availableTasks.isEmpty)
-              const Padding(
-                  padding: EdgeInsets.all(20),
-                  child: Text('Create an active task first.')),
-            ..._availableTasks.map((task) => SimpleDialogOption(
-                onPressed: () => Navigator.pop(context, task.id),
-                child: Text(task.title))),
+  Future<String?> _chooseTask(String title) async {
+    if (widget.organization != null) {
+      final org = await widget.organization!.snapshot();
+      if (!mounted) return null;
+      final result = await showObjectSelector(context,
+          title: title,
+          organization: org,
+          multiple: false,
+          allowedKinds: const {OrganizationKind.task},
+          objects: [
+            for (final task in _availableTasks)
+              SelectableObject(
+                  ref: ObjectRef(OrganizationKind.task, task.id),
+                  title: task.title,
+                  subtitle: task.description)
           ],
-        ),
-      );
+          onCreate: (_) => _editTask());
+      return result?.firstOrNull?.id;
+    }
+    return showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(title),
+        children: [
+          if (_availableTasks.isEmpty)
+            const Padding(
+                padding: EdgeInsets.all(20),
+                child: Text('Create an active task first.')),
+          ..._availableTasks.map((task) => SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, task.id),
+              child: Text(task.title))),
+        ],
+      ),
+    );
+  }
 
   Future<void> _startWork() async {
     final id = await _chooseTask('What are you working on?');
@@ -562,6 +759,7 @@ class _PilotHomeState extends State<PilotHome> {
         resumeTaskId:
             session?.mode == 'break' ? session?.resumeTaskId : session?.taskId,
         plannedEnd: now.add(Duration(minutes: duration)))));
+    unawaited(_checkPending(transition: true));
   }
 
   Future<void> _resume() async {
@@ -609,8 +807,16 @@ class _PilotHomeState extends State<PilotHome> {
         .where((task) =>
             !task.archived &&
             (_showCompleted || !task.effectiveCompleted) &&
-            (_categoryFilter == null || task.category == _categoryFilter) &&
-            (_tagFilter == null || task.tags.contains(_tagFilter)) &&
+            (_categoryFilter == null ||
+                (_organization?.categoryMatches(
+                        ObjectRef(OrganizationKind.task, task.id),
+                        _categoryFilter!) ??
+                    (task.category == _categoryFilter))) &&
+            (_tagFilter == null ||
+                (_organization?.tagMatches(
+                        ObjectRef(OrganizationKind.task, task.id),
+                        _tagFilter!) ??
+                    task.tags.contains(_tagFilter))) &&
             (_priorityFilter == null || task.priority == _priorityFilter) &&
             dueMatches(task) &&
             task.title.toLowerCase().contains(_search.toLowerCase()))
@@ -672,17 +878,30 @@ class _PilotHomeState extends State<PilotHome> {
               _filterChip(
                   'Category',
                   _categoryFilter,
-                  _tasks
-                      .map((task) => task.category)
-                      .where((value) => value.isNotEmpty)
-                      .toSet()
-                      .toList(),
-                  (value) => setState(() => _categoryFilter = value)),
+                  _organization?.categories.map((item) => item.id).toList() ??
+                      _tasks
+                          .map((task) => task.category)
+                          .where((value) => value.isNotEmpty)
+                          .toSet()
+                          .toList(),
+                  (value) => setState(() => _categoryFilter = value),
+                  display: _organization == null
+                      ? null
+                      : _organization!.categoryPath),
               _filterChip(
                   'Tag',
                   _tagFilter,
-                  _tasks.expand((task) => task.tags).toSet().toList(),
-                  (value) => setState(() => _tagFilter = value)),
+                  _organization?.tags.map((item) => item.id).toList() ??
+                      _tasks.expand((task) => task.tags).toSet().toList(),
+                  (value) => setState(() => _tagFilter = value),
+                  display: _organization == null
+                      ? null
+                      : (id) =>
+                          _organization!.tags
+                              .where((t) => t.id == id)
+                              .firstOrNull
+                              ?.title ??
+                          'Unknown tag'),
               _filterChip(
                   'Priority',
                   _priorityFilter?.toString(),
@@ -740,9 +959,12 @@ class _PilotHomeState extends State<PilotHome> {
       );
 
   Widget _filterChip(String label, String? selected, List<String> choices,
-      ValueChanged<String?> onChanged) {
+      ValueChanged<String?> onChanged,
+      {String Function(String)? display}) {
     return ActionChip(
-        label: Text(selected == null ? label : '$label: $selected'),
+        label: Text(selected == null
+            ? label
+            : '$label: ${display?.call(selected) ?? selected}'),
         avatar: const Icon(Icons.arrow_drop_down),
         onPressed: () async {
           final result = await showDialog<String>(
@@ -753,7 +975,7 @@ class _PilotHomeState extends State<PilotHome> {
                         child: const Text('Any')),
                     ...choices.map((value) => SimpleDialogOption(
                         onPressed: () => Navigator.pop(context, value),
-                        child: Text(value))),
+                        child: Text(display?.call(value) ?? value))),
                   ]));
           if (result != null && mounted) {
             onChanged(result.isEmpty ? null : result);
@@ -883,7 +1105,13 @@ class _PilotHomeState extends State<PilotHome> {
     }
   }
 
-  Future<void> _editTask({PilotTask? task, PilotCapture? capture}) async {
+  Future<SelectableObject?> _editTask(
+      {PilotTask? task, PilotCapture? capture}) async {
+    final id = task?.id ?? newId();
+    final ref = ObjectRef(OrganizationKind.task, id);
+    final org = await widget.organization?.snapshot();
+    var assignment = org?.assignmentFor(ref);
+    if (!mounted) return null;
     final fields = await _editFields(
         task == null ? 'New task' : 'Edit task',
         {
@@ -891,15 +1119,21 @@ class _PilotHomeState extends State<PilotHome> {
           if (task == null) 'Action to perform': capture?.title ?? '',
           'Description': task?.description ?? '',
           'Purpose': task?.purpose ?? '',
-          'Category': task?.category ?? '',
-          'Tags (comma separated)': task?.tags.join(', ') ?? '',
+          if (org == null) 'Category': task?.category ?? '',
+          if (org == null)
+            'Tags (comma separated)': task?.tags.join(', ') ?? '',
           'Priority (0–3)': (task?.priority ?? 0).toString(),
           'Due date (YYYY-MM-DD, optional)':
               task?.dueAt?.toLocal().toIso8601String().split('T').first ?? '',
         },
-        requiredField: 'Title');
-    if (fields == null || !mounted) return;
-    final id = task?.id ?? newId();
+        requiredField: 'Title',
+        additional: org == null
+            ? null
+            : (update) => OrganizationFields(
+                snapshot: org,
+                value: assignment!,
+                onChanged: (value) => update(() => assignment = value)));
+    if (fields == null || !mounted) return null;
     final priority = int.tryParse(fields['Priority (0–3)']!);
     final dueText = fields['Due date (YYYY-MM-DD, optional)']!;
     final due =
@@ -910,25 +1144,36 @@ class _PilotHomeState extends State<PilotHome> {
         (dueText.isNotEmpty && due == null)) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Specify priority 0–3 and a valid due date.')));
-      return;
+      return null;
     }
-    await _perform(() async {
+    try {
       final next = PilotTask(
           id: id,
           title: fields['Title']!,
           description: fields['Description']!,
           purpose: fields['Purpose']!,
-          category: fields['Category']!,
+          category: org == null
+              ? fields['Category']!
+              : org.categories
+                      .where((c) => c.id == assignment?.categoryId)
+                      .firstOrNull
+                      ?.title ??
+                  '',
           priority: priority,
           dueAt: due,
           completed: task?.completed ?? false,
           archived: task?.archived ?? false,
-          tags: fields['Tags (comma separated)']!
-              .split(',')
-              .map((tag) => tag.trim())
-              .where((tag) => tag.isNotEmpty)
-              .toSet()
-              .toList(),
+          tags: org == null
+              ? fields['Tags (comma separated)']!
+                  .split(',')
+                  .map((tag) => tag.trim())
+                  .where((tag) => tag.isNotEmpty)
+                  .toSet()
+                  .toList()
+              : org.tags
+                  .where((t) => assignment!.tagIds.contains(t.id))
+                  .map((t) => t.title)
+                  .toList(),
           actionCompletion: task?.actionCompletion ?? false,
           steps: task?.steps ??
               [
@@ -940,7 +1185,16 @@ class _PilotHomeState extends State<PilotHome> {
       } else {
         await _store.convertCapture(capture.id, next);
       }
-    });
+      if (assignment != null)
+        await widget.organization?.saveAssignment(assignment!);
+      return SelectableObject(
+          ref: ref, title: next.title, subtitle: next.description);
+    } catch (error) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not save task: $error')));
+      return null;
+    }
   }
 
   Future<void> _capture() async {
@@ -953,7 +1207,7 @@ class _PilotHomeState extends State<PilotHome> {
 
   Future<Map<String, String>?> _editFields(
       String title, Map<String, String> fields,
-      {String? requiredField}) async {
+      {String? requiredField, Widget Function(StateSetter)? additional}) async {
     final values = Map<String, String>.from(fields);
     return showDialog<Map<String, String>>(
         context: context,
@@ -972,6 +1226,7 @@ class _PilotHomeState extends State<PilotHome> {
                             onChanged: (value) => localSetState(
                                 () => values[entry.key] = value.trim()),
                           )),
+                    if (additional != null) additional(localSetState),
                   ])),
                   actions: [
                     TextButton(
@@ -1428,6 +1683,22 @@ class _PilotHomeState extends State<PilotHome> {
   }
 
   Future<void> _editLog({String? taskId, PilotLog? log}) async {
+    if (widget.tracking != null) {
+      final now = DateTime.now();
+      final result = await editActivityLog(context,
+          choose: _chooseLogSubjects,
+          start: log?.start ?? now.subtract(const Duration(minutes: 15)),
+          end: log?.end ?? now,
+          existing: log,
+          initial: taskId == null
+              ? null
+              : LogSubject(_title(taskId), taskId: taskId),
+          mode: _currentSession?.mode ?? 'active',
+          title: log == null ? 'Log past activity' : 'Edit activity');
+      if (result != null && mounted)
+        await _perform(() => _store.saveLog(result));
+      return;
+    }
     var id = log?.taskId ?? taskId;
     final now = DateTime.now();
     final initialStart =
@@ -1657,7 +1928,100 @@ class _PilotHomeState extends State<PilotHome> {
         notes: fields['Notes or reason for changing plans']!)));
   }
 
+  void _showDirectory() {
+    final links = <FeatureLink>[
+      FeatureLink('Today', 'Dashboard', Icons.today, () => _navigate(0)),
+      FeatureLink('Tracking', 'Daily activity log and sleep', Icons.history,
+          () => _navigate(3),
+          keywords: 'wake bedtime current activities log past just finished'),
+      FeatureLink('Tracking', 'Check in', Icons.fact_check_outlined,
+          widget.onCheckIn ?? _checkIn),
+      FeatureLink('Tracking', 'Start work', Icons.play_arrow, _startWork),
+      if (_currentSession != null)
+        FeatureLink(
+            'Tracking', 'Take a break', Icons.coffee_outlined, _startBreak),
+      FeatureLink(
+          'Planning', 'Calendar', Icons.calendar_month, () => _navigate(2)),
+      if (widget.onTemplates != null)
+        FeatureLink('Planning', 'Schedule templates',
+            Icons.view_timeline_outlined, widget.onTemplates!),
+      FeatureLink('Organization', 'Tasks and inbox', Icons.checklist,
+          () => _navigate(1)),
+      FeatureLink(
+          'Organization', 'New task', Icons.add_task, () => _editTask()),
+      FeatureLink(
+          'Organization', 'Save for later', Icons.bookmark_outline, _capture),
+      if (widget.onOrganization != null)
+        FeatureLink('Organization', 'Categories and tags',
+            Icons.category_outlined, widget.onOrganization!),
+      if (widget.onPlan != null)
+        FeatureLink(
+            'Direction',
+            'Life plan, goals, focus lists, activities and actions',
+            Icons.flag_outlined,
+            widget.onPlan!),
+      if (widget.onInsights != null)
+        FeatureLink('Insights', 'Time, productivity, sleep and energy analysis',
+            Icons.insights, widget.onInsights!),
+      if (widget.onReview != null)
+        FeatureLink('Insights', 'Daily review and break list',
+            Icons.rate_review_outlined, widget.onReview!),
+      if (widget.onVoice != null)
+        FeatureLink(
+            'Assistance', 'Voice interaction', Icons.mic_none, widget.onVoice!),
+      if (widget.onAlarms != null)
+        FeatureLink('Assistance', 'Alarms and check-in presets', Icons.alarm,
+            widget.onAlarms!),
+      FeatureLink('Assistance', 'New reminder', Icons.add_alarm, _editReminder),
+      FeatureLink('System', 'Settings', Icons.settings_outlined, _showSettings),
+      if (widget.onBackup != null)
+        FeatureLink('System', 'Backup and restore', Icons.backup_outlined,
+            widget.onBackup!),
+    ];
+    Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => FeatureDirectory(title: 'All features', links: links)));
+  }
+
   void _showSettings() {
+    if (widget.tracking != null) {
+      final links = <FeatureLink>[
+        FeatureLink(
+            'Activity tracking',
+            'Activity log settings',
+            Icons.history,
+            () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => TrackingSettingsHome(store: widget.tracking!))),
+            keywords:
+                'waking day calendar day timeline interval compact time proportional quick capture reminders overlap'),
+        if (widget.onAppearance != null)
+          FeatureLink('Display', 'Appearance', Icons.palette_outlined,
+              widget.onAppearance!,
+              keywords: 'dark light colors'),
+        if (widget.onDeviceSettings != null)
+          FeatureLink('Device features', 'Alarm and microphone permissions',
+              Icons.shield_outlined, widget.onDeviceSettings!),
+        if (widget.onVoice != null)
+          FeatureLink('Device features', 'Voice interaction', Icons.mic_none,
+              widget.onVoice!),
+        if (widget.onAlarms != null)
+          FeatureLink('Reminders', 'Alarm and check-in presets', Icons.alarm,
+              widget.onAlarms!),
+        if (widget.onReview != null)
+          FeatureLink('Productivity', 'Daily review and break list',
+              Icons.rate_review_outlined, widget.onReview!),
+        if (widget.onOrganization != null)
+          FeatureLink('Organization', 'Categories and tags',
+              Icons.category_outlined, widget.onOrganization!),
+        FeatureLink(
+            'Reminders', 'New reminder', Icons.add_alarm, _editReminder),
+        if (widget.onBackup != null)
+          FeatureLink('Data', 'Backup and restore', Icons.backup_outlined,
+              widget.onBackup!),
+      ];
+      Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => FeatureDirectory(title: 'Settings', links: links)));
+      return;
+    }
     Navigator.push(
         context,
         MaterialPageRoute<void>(

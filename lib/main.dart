@@ -14,6 +14,9 @@ import 'ui/review_home.dart';
 import 'ui/alarm_settings_home.dart';
 import 'ui/backup_home.dart';
 import 'ui/appearance.dart';
+import 'ui/organization_home.dart';
+import 'ui/insights_home.dart';
+import 'domain/insights.dart';
 import 'domain/review.dart';
 import 'domain/pilot_store.dart' hide Row;
 import 'domain/calendar_time.dart';
@@ -331,21 +334,36 @@ class _TimeManagementAppState extends State<TimeManagementApp>
         themeMode: appearanceThemeMode(_appearance.mode),
         home: PilotHome(
             store: widget.store,
+            tracking: widget.store.tracking,
+            organization: widget.store.organization,
+            planning: widget.store.planning,
             zoneId: _currentZoneId,
             loadReviewSettings: widget.store.review.settings,
-            onAppearance: () => navigator.currentState?.push(MaterialPageRoute<void>(
-                builder: (_) => AppearanceHome(
-                    initial: _appearance, onSave: _saveAppearance))),
+            onAppearance: () => navigator.currentState?.push(
+                MaterialPageRoute<void>(
+                    builder: (_) => AppearanceHome(
+                        initial: _appearance, onSave: _saveAppearance))),
             onPlan: () => navigator.currentState?.push(MaterialPageRoute<void>(
                 builder: (_) => PlanningHome(
                     store: widget.store.planning,
                     pilot: widget.store,
+                    organization: widget.store.organization,
                     templates: widget.store.templates))),
-            onTemplates: () => navigator.currentState?.push(MaterialPageRoute<void>(
-                builder: (_) => TemplateHome(
-                    store: widget.store.templates,
+            onOrganization: () => navigator.currentState?.push(
+                MaterialPageRoute<void>(
+                    builder: (_) =>
+                        OrganizationHome(store: widget.store.organization))),
+            onInsights: () => navigator.currentState?.push(MaterialPageRoute<void>(
+                builder: (_) => InsightsHome(
+                    store: widget.store.review,
                     pilot: widget.store,
-                    zoneId: _currentZoneId))),
+                    planning: widget.store.planning,
+                    definitionForLog: (log) => log.definitionId,
+                    loadSleep: () async =>
+                        (await widget.store.tracking.sleepSessions())
+                            .map((s) => InsightSleep(bedtime: s.bedtime, wakeAt: s.wakeAt, canceled: s.canceled, interruptions: s.interruptions.where((i) => i.end != null || s.wakeAt != null).map((i) => InsightSpan(i.start, i.end ?? s.wakeAt!)).toList()))
+                            .toList()))),
+            onTemplates: () => navigator.currentState?.push(MaterialPageRoute<void>(builder: (_) => TemplateHome(store: widget.store.templates, pilot: widget.store, zoneId: _currentZoneId))),
             onDeviceSettings: () {
               navigator.currentState?.push(MaterialPageRoute<void>(
                   builder: (_) => DeviceSettings(
@@ -353,13 +371,8 @@ class _TimeManagementAppState extends State<TimeManagementApp>
                       onRefresh: widget.cues.refresh,
                       cueStatus: () => widget.cues.lastError)));
             },
-            onReview: () => navigator.currentState?.push(MaterialPageRoute<void>(
-                builder: (_) => ReviewHome(
-                    store: widget.store.review,
-                    pilot: widget.store,
-                    planning: widget.store.planning))),
-            onAlarms: () => navigator.currentState?.push(MaterialPageRoute<void>(
-                builder: (_) => AlarmSettingsHome(store: widget.store.alarms, zoneId: _currentZoneId))),
+            onReview: () => navigator.currentState?.push(MaterialPageRoute<void>(builder: (_) => ReviewHome(store: widget.store.review, pilot: widget.store, planning: widget.store.planning))),
+            onAlarms: () => navigator.currentState?.push(MaterialPageRoute<void>(builder: (_) => AlarmSettingsHome(store: widget.store.alarms, zoneId: _currentZoneId))),
             onBackup: () => navigator.currentState?.push(MaterialPageRoute<void>(
                 builder: (_) => BackupHome(
                     store: widget.store.backup,

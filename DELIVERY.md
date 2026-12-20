@@ -56,6 +56,14 @@ The optional upload verifies artifact checksums and release metadata, checks ver
 
 Decide your long-term signing channel before installing an app you intend to update in place. Play App Signing may use a different application signing certificate than your local upload key, so a sideloaded APK signed by that key may not be upgrade-compatible with Play-installed releases. Export user data before changing distribution channel and test a signed upgrade on synthetic records first.
 
+### Optional GitHub Releases and Obtainium
+
+For personal Android distribution, enable `ENABLE_GITHUB_RELEASE=true` after configuring the same protected release signing credentials. Successful owner promotions to `main` produce a signed APK, verify its revision and checksum, and publish `android-<versionCode>` as the latest GitHub Release. Publishing is performed by a separate job with release-write access. The Android version code increases with each new workflow run. Failed builds leave the existing release available.
+
+Install [Obtainium](https://github.com/ImranR98/Obtainium) on the phone and add this repository's URL as a GitHub source. Choose `tms-arm64.apk` as the asset. Private repositories require a narrowly scoped read-only GitHub token stored in Obtainium. Allow the Android installation permission for Obtainium, enable background installation, and install the production package through it. Some Android or Samsung settings can require user confirmation, so verify the first background upgrade on the actual device.
+
+The existing preview uses a separate package ID and debug certificate. Export a backup, install the signed production package and restore the backup once. Keep the preview until the restored records have been verified. Future updates must use the same production signing key and a higher version code. Retain an encrypted offline copy of the signing key and its passwords. The app's normal offline data and functionality require no GitHub or Obtainium connection.
+
 ## Delivery channels
 
 - Android first. Give the preview and daily-use installations distinct application IDs. Use a consistent signing key for each channel and monotonically increasing version codes. Start with downloadable APKs for manual installation. For store-managed updates, configure Play Console internal testing and signed Android App Bundles. Enroll the test account and verify upgrade over populated data. Plan signing continuity before relying on a sideloaded installation. Recover via a fixed build with a higher version code and a compatible data migration.
