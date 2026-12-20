@@ -305,6 +305,7 @@ class _TimeManagementAppState extends State<TimeManagementApp>
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
         navigatorKey: navigator,
         title: 'Time Management',
         theme: appearanceTheme(Brightness.light, _appearance.accent),
