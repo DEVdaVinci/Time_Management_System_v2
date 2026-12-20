@@ -139,7 +139,18 @@ class BackupStore {
 
   Future<Map<String, List<Row>>> _validate(
       DatabaseExecutor tx, _Backup backup) async {
-    if (backup.version != await _version(tx)) {
+    final current = await _version(tx);
+    if (backup.version == 5 &&
+        current == 6 &&
+        backup.tables.containsKey('blocks')) {
+      for (final row in backup.tables['blocks']!) {
+        row.putIfAbsent('contextLabel', () => 'Work');
+        row.putIfAbsent('allowedTaskIds', () => '[]');
+        row.putIfAbsent('allowedCategories', () => '[]');
+        row.putIfAbsent('unrestricted', () => 0);
+        row.putIfAbsent('zoneId', () => null);
+      }
+    } else if (backup.version != current) {
       throw const FormatException(
           'Backup schema differs from this version of the app.');
     }
@@ -172,6 +183,16 @@ class BackupStore {
       }
     }
     final definitions = backup.tables['work_definitions'];
+    final taskIds =
+        (backup.tables['tasks'] ?? []).map((row) => row['id']).toSet();
+    for (final row in backup.tables['blocks'] ?? <Row>[]) {
+      if (!row.containsKey('contextLabel')) continue; // Generic test databases.
+      final block = PilotBlock.fromRow(row);
+      if (block.contextLabel.trim().isEmpty ||
+          block.allowedTaskIds.any((id) => !taskIds.contains(id))) {
+        throw const FormatException('Invalid block activity permissions.');
+      }
+    }
     if (definitions != null) {
       WorkGraph(definitions
               .map((row) => WorkDefinition.fromRow(_payload(row)))

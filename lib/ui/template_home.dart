@@ -446,22 +446,24 @@ class _ApplyTemplateState extends State<_ApplyTemplate> {
                     initialDate: date,
                     firstDate: DateTime(2000),
                     lastDate: DateTime(2100));
-                if (chosen != null && mounted)
+                if (chosen != null && mounted) {
                   setState(() {
                     date = chosen;
                     fold = null;
                   });
+                }
               }),
           ListTile(
               title: const Text('Anchor time'),
               subtitle: Text(_clock(context, anchor)),
               onTap: () async {
                 final chosen = await _pickClock(context, anchor);
-                if (chosen != null && mounted)
+                if (chosen != null && mounted) {
                   setState(() {
                     anchor = chosen;
                     fold = null;
                   });
+                }
               }),
           if (widget.zoneId != null) Text('Time zone: ${widget.zoneId}'),
           for (var index = 0; index < slots.length; index++) ...[
@@ -609,11 +611,12 @@ class _RepeatEditorState extends State<_RepeatEditor> {
             subtitle: Text(_clock(context, minute)),
             onTap: () async {
               final time = await _pickClock(context, minute);
-              if (time != null && mounted)
+              if (time != null && mounted) {
                 setState(() {
                   minute = time;
                   fold = null;
                 });
+              }
             }),
         if (zone != null)
           ListTile(
@@ -688,9 +691,10 @@ class _RepeatEditorState extends State<_RepeatEditor> {
           }
         }
       } catch (error) {
-        if (mounted)
+        if (mounted) {
           ScaffoldMessenger.of(context)
               .showSnackBar(SnackBar(content: Text(error.toString())));
+        }
         return;
       }
     }

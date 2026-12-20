@@ -933,10 +933,7 @@ class _PilotHomeState extends State<PilotHome> {
         leading: const Icon(Icons.schedule),
         title: Text(_title(block.taskId)),
         subtitle: Text(
-            '${block.contextLabel}${block.unrestricted ? ' · Free choice' : ''}\n' +
-                (block.latestStart == null && block.latestEnd == null
-                    ? _range(block.start, block.end)
-                    : 'Start ${_range(block.start, block.latestStart ?? block.start)} · End ${_range(block.end, block.latestEnd ?? block.end)}')),
+            '${block.contextLabel}${block.unrestricted ? ' · Free choice' : ''}\n${block.latestStart == null && block.latestEnd == null ? _range(block.start, block.end) : 'Start ${_range(block.start, block.latestStart ?? block.start)} · End ${_range(block.end, block.latestEnd ?? block.end)}'}'),
         onTap: () => _editBlock(block: block),
       ));
 
@@ -948,9 +945,10 @@ class _PilotHomeState extends State<PilotHome> {
         initializeCalendarTime();
         civil = tz.TZDateTime.from(initial, tz.getLocation(zone));
       } catch (error) {
-        if (mounted)
+        if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text('Could not open time zone: $error')));
+        }
         return null;
       }
     }
@@ -969,9 +967,10 @@ class _PilotHomeState extends State<PilotHome> {
           helpText: zone == null ? 'Enter time' : 'Enter time in $zone');
       if (picked == null || !mounted) return null;
       initialTime = picked;
-      if (zone == null)
+      if (zone == null) {
         return DateTime(
             day.year, day.month, day.day, picked.hour, picked.minute);
+      }
       try {
         final resolved =
             resolveWallTime(zone, day, picked.hour * 60 + picked.minute);
@@ -1010,9 +1009,10 @@ class _PilotHomeState extends State<PilotHome> {
         }
         return resolved.choose(fold: fold).toLocal();
       } catch (error) {
-        if (mounted)
+        if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text('Could not resolve local time: $error')));
+        }
         return null;
       }
     }

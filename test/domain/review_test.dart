@@ -81,4 +81,77 @@ void main() {
         latestStart: middle);
     expect(assess(log, []).single.adherence, Adherence.unknown);
   });
+  test('explicit free-time policy aligns rest and suppresses Focus warning',
+      () {
+    final log = PilotLog(
+        id: 'rest',
+        taskId: other.id,
+        title: other.title,
+        start: start,
+        end: end);
+    final focus = FocusList(
+        id: 'focus',
+        title: 'Study focus',
+        start: start,
+        end: end,
+        items: [const FocusRule(kind: FocusKind.goal, ref: 'g')]);
+    final result = assessLog(log,
+            blocks: [
+              PilotBlock(
+                  id: 'free',
+                  taskId: task.id,
+                  start: start,
+                  end: end,
+                  contextLabel: 'Free time',
+                  allowedCategories: ['Rest']),
+            ],
+            tasks: [task, other],
+            goals: [goal],
+            definitions: [],
+            focusLists: [focus],
+            settings: const ReviewSettings())
+        .single;
+    expect(result.adherence, Adherence.aligned);
+    expect(result.goalEffects['g'], Contribution.neutral);
+    expect(result.focusWarning, isFalse);
+    expect(result.reason, contains('Free time'));
+  });
+  test('unrestricted context permits unlinked logs only during that block', () {
+    final log = PilotLog(id: 'free', title: 'A walk', start: start, end: end);
+    final result = assess(log, [
+      PilotBlock(
+          id: 'free',
+          taskId: task.id,
+          start: start,
+          end: middle,
+          contextLabel: 'Personal time',
+          unrestricted: true),
+      PilotBlock(id: 'study', taskId: task.id, start: middle, end: end),
+    ]);
+    expect(
+        result.map((s) => s.adherence), [Adherence.aligned, Adherence.unknown]);
+    expect(result.first.goalEffects['g'], Contribution.unknown);
+  });
+  test(
+      'allowed task within flexible schedule is unknown before guaranteed coverage',
+      () {
+    final log = PilotLog(
+        id: 'allowed',
+        taskId: other.id,
+        title: other.title,
+        start: start,
+        end: end);
+    final result = assess(log, [
+      PilotBlock(
+          id: 'free',
+          taskId: task.id,
+          start: start,
+          end: end,
+          latestStart: middle,
+          contextLabel: 'Flexible break',
+          allowedTaskIds: [other.id]),
+    ]);
+    expect(
+        result.map((s) => s.adherence), [Adherence.unknown, Adherence.aligned]);
+  });
 }

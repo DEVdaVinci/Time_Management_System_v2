@@ -278,8 +278,9 @@ class _PlanningHomeState extends State<PlanningHome> {
         if (item.alternatives.isNotEmpty) {
           result[id] = item;
           final selected = selections[id];
-          if (selected != null && item.alternatives.contains(selected))
+          if (selected != null && item.alternatives.contains(selected)) {
             visit(selected);
+          }
         }
         for (final child in item.components) {
           visit(child.childId);
@@ -315,8 +316,9 @@ class _PlanningHomeState extends State<PlanningHome> {
                         update(() => selections[slot.id] = value!)),
             ],
         save: () async {
-          if (title.text.trim().isEmpty)
+          if (title.text.trim().isEmpty) {
             throw ArgumentError('Enter a task title.');
+          }
           final steps = WorkGraph(definitions)
               .snapshotSteps(selectedRoots, selections: selections);
           await widget.pilot.saveTask(PilotTask(

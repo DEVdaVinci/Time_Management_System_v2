@@ -79,8 +79,12 @@ internal object TimeCues {
     fun deliver(context: Context, id: Int) {
         val raw = prefs(context).getString(id.toString(), null) ?: return
         val value = JSONObject(raw)
-        if (value.getLong("at") > System.currentTimeMillis()) return
+        val now = System.currentTimeMillis()
+        val due = value.getLong("at")
+        if (due > now) return
         if (!advance(context, id, value) && !prefs(context).edit().remove(id.toString()).commit()) return
+        // An intermediate break cue is no longer actionable after a long idle delay.
+        if (value.optInt("priority", 1) == 0 && now - due > 60_000L) return
         val manager = context.getSystemService(NotificationManager::class.java)
         val sound = value.optString("sound", "default")
         val channelId = "time_cues_$sound"

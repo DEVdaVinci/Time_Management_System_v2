@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../domain/pilot_store.dart';
+import '../domain/calendar_time.dart';
 import 'planning_store.dart';
 import 'template_store.dart';
 import 'alarm_settings_store.dart';
@@ -27,7 +28,7 @@ class SQLitePilotStore implements PilotStore {
   static Future<SQLitePilotStore> open({String? path}) async {
     final db = await openDatabase(
       path ?? '${await getDatabasesPath()}/pilot.sqlite',
-      version: 5,
+      version: 6,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, _) async {
         for (final statement in _schema) {
@@ -47,6 +48,17 @@ class SQLitePilotStore implements PilotStore {
           await AlarmSettingsStore.createSchema(db);
         }
         if (oldVersion < 5) await VoicePreferencesStore.createSchema(db);
+        if (oldVersion < 6) {
+          await db.execute(
+              "ALTER TABLE blocks ADD COLUMN contextLabel TEXT NOT NULL DEFAULT 'Work'");
+          await db.execute(
+              "ALTER TABLE blocks ADD COLUMN allowedTaskIds TEXT NOT NULL DEFAULT '[]'");
+          await db.execute(
+              "ALTER TABLE blocks ADD COLUMN allowedCategories TEXT NOT NULL DEFAULT '[]'");
+          await db.execute(
+              'ALTER TABLE blocks ADD COLUMN unrestricted INTEGER NOT NULL DEFAULT 0');
+          await db.execute('ALTER TABLE blocks ADD COLUMN zoneId TEXT');
+        }
       },
     );
     return SQLitePilotStore._(db);
@@ -69,7 +81,10 @@ class SQLitePilotStore implements PilotStore {
       createdAt INTEGER NOT NULL, dismissed INTEGER NOT NULL,
       taskId TEXT REFERENCES tasks(id))''',
     '''CREATE TABLE blocks (id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES tasks(id),
-      start INTEGER NOT NULL, end INTEGER NOT NULL, latestStart INTEGER, latestEnd INTEGER)''',
+      start INTEGER NOT NULL, end INTEGER NOT NULL, latestStart INTEGER, latestEnd INTEGER,
+      contextLabel TEXT NOT NULL DEFAULT 'Work', allowedTaskIds TEXT NOT NULL DEFAULT '[]',
+      allowedCategories TEXT NOT NULL DEFAULT '[]', unrestricted INTEGER NOT NULL DEFAULT 0,
+      zoneId TEXT)''',
     '''CREATE TABLE sessions (id TEXT PRIMARY KEY, taskId TEXT REFERENCES tasks(id),
       startedAt INTEGER NOT NULL, endedAt INTEGER, mode TEXT NOT NULL,
       plannedEnd INTEGER, resumeTaskId TEXT REFERENCES tasks(id))''',
@@ -217,7 +232,22 @@ class SQLitePilotStore implements PilotStore {
   Future<void> saveBlock(PilotBlock item) {
     validateInterval(item.start, item.end,
         latestStart: item.latestStart, latestEnd: item.latestEnd);
-    return _write((db) => _upsert(db, 'blocks', item.toRow()));
+    if (item.zoneId != null) dateInZone(item.zoneId!, item.start);
+    if (item.contextLabel.trim().isEmpty ||
+        item.allowedCategories.any((category) => category.trim().isEmpty) ||
+        item.allowedTaskIds.any((id) => id.trim().isEmpty)) {
+      throw ArgumentError('Enter a block context and valid allowed items.');
+    }
+    return _write((db) async {
+      for (final taskId in item.allowedTaskIds.toSet()) {
+        if ((await db.query('tasks',
+                columns: ['id'], where: 'id=?', whereArgs: [taskId]))
+            .isEmpty) {
+          throw ArgumentError('Unknown allowed task.');
+        }
+      }
+      await _upsert(db, 'blocks', item.toRow());
+    });
   }
 
   @override

@@ -213,20 +213,18 @@ List<ReviewSegment> assessLog(PilotLog log,
         .toList();
     final exactMatches = current
         .where((b) =>
-            b.taskId == log.taskId &&
+            b.permits(task) &&
             !start.isBefore(b.latestStart ?? b.start) &&
             !end.isAfter(b.end))
         .toList();
     final uncertain = current.any(
         (b) => !_exact(b.start, b.latestStart) || !_exact(b.end, b.latestEnd));
-    final possibleMatch = current.any((b) => b.taskId == log.taskId);
+    final possibleMatch = current.any((b) => b.permits(task));
+    final explicitAllowance = exactMatches.any((b) => b.hasExplicitAllowance);
     Adherence adherence;
     String reason;
     final breakMode = log.context == 'break';
-    if (task == null) {
-      adherence = Adherence.unknown;
-      reason = 'No linked task. Add a task to evaluate.';
-    } else if (breakMode) {
+    if (breakMode && task != null) {
       final hasRules = settings.breakTaskIds.isNotEmpty ||
           settings.breakCategories.isNotEmpty;
       final allowed = settings.breakTaskIds.contains(task.id) ||
@@ -241,9 +239,19 @@ List<ReviewSegment> assessLog(PilotLog log,
           : hasRules
               ? 'Task is outside the Break List.'
               : 'No Break List configured.';
+    } else if (breakMode) {
+      adherence = Adherence.unknown;
+      reason = 'No linked task. Add a task to evaluate the Break List.';
     } else if (exactMatches.isNotEmpty) {
       adherence = Adherence.aligned;
-      reason = 'Matches scheduled block.';
+      final contexts =
+          exactMatches.map((b) => b.contextLabel).toSet().join(', ');
+      reason = explicitAllowance
+          ? 'Permitted by scheduled activity policy: $contexts.'
+          : 'Matches scheduled block: $contexts.';
+    } else if (task == null) {
+      adherence = Adherence.unknown;
+      reason = 'No linked task. Add a task to evaluate.';
     } else if (uncertain &&
         (possibleMatch ||
             current.every((b) =>
@@ -265,6 +273,7 @@ List<ReviewSegment> assessLog(PilotLog log,
         resolveFocus(start, activeLists, graph, WorkGraph(definitions));
     final key = 'task:${log.taskId}';
     final focusWarning = !breakMode &&
+        !explicitAllowance &&
         task != null &&
         activeLists.isNotEmpty &&
         !focus.included.contains(key);

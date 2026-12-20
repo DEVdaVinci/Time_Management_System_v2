@@ -6,6 +6,8 @@ class DeviceServices {
 
   static const _channel = MethodChannel('tms/device');
 
+  Future<String?> timeZone() => _channel.invokeMethod<String>('timeZone');
+
   Future<Map<String, bool>> capabilities() async {
     final result = await _channel.invokeMapMethod<String, bool>('capabilities');
     return result ?? {};

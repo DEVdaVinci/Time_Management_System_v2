@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:timezone/timezone.dart' as zones;
 import 'data/sqlite_pilot_store.dart';
 import 'platform/cue_coordinator.dart';
 import 'platform/device.dart';
@@ -12,17 +13,32 @@ import 'ui/review_home.dart';
 import 'ui/alarm_settings_home.dart';
 import 'ui/backup_home.dart';
 import 'domain/review.dart';
+import 'domain/calendar_time.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  initializeCalendarTime();
   try {
     final store = await SQLitePilotStore.open();
     final now = DateTime.now();
-    await store.templates
+    final timeIssues = await store.templates
         .materializeRecurrences(now, now.add(const Duration(days: 90)));
     const device = DeviceServices();
+    String? zoneId;
+    try {
+      zoneId = await device.timeZone();
+      if (zoneId != null) zones.getLocation(zoneId);
+    } catch (_) {
+      zoneId = null;
+      // Typed local scheduling remains usable on platforms without the channel.
+    }
     final cues = CueCoordinator(store, device, alarms: store.alarms)..start();
-    runApp(TimeManagementApp(store: store, device: device, cues: cues));
+    runApp(TimeManagementApp(
+        store: store,
+        device: device,
+        cues: cues,
+        zoneId: zoneId,
+        initialTimeIssues: timeIssues));
   } catch (error) {
     runApp(const MaterialApp(
         home: Scaffold(
@@ -44,10 +60,14 @@ class TimeManagementApp extends StatefulWidget {
       {required this.store,
       required this.device,
       required this.cues,
+      this.zoneId,
+      this.initialTimeIssues = const [],
       super.key});
   final SQLitePilotStore store;
   final DeviceServices device;
   final CueCoordinator cues;
+  final String? zoneId;
+  final List<WallTimeException> initialTimeIssues;
 
   @override
   State<TimeManagementApp> createState() => _TimeManagementAppState();
@@ -56,6 +76,7 @@ class TimeManagementApp extends StatefulWidget {
 class _TimeManagementAppState extends State<TimeManagementApp>
     with WidgetsBindingObserver {
   final navigator = GlobalKey<NavigatorState>();
+  late String? _currentZoneId = widget.zoneId;
   StreamSubscription<void>? _reviewSubscription;
   final _prompted = <String>{};
   bool _reviewing = false;
@@ -65,11 +86,51 @@ class _TimeManagementAppState extends State<TimeManagementApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _reviewSubscription = widget.store.changes.listen((_) => _checkDeviation());
+    if (widget.initialTimeIssues.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final routeContext = navigator.currentState?.overlay?.context;
+        if (!mounted || routeContext == null) return;
+        showDialog<void>(
+            context: routeContext,
+            builder: (context) => AlertDialog(
+                  title: const Text('Review recurring schedule times'),
+                  content: SingleChildScrollView(
+                      child: Text(widget.initialTimeIssues
+                          .map((e) => e.toString())
+                          .join('\n'))),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('OK'))
+                  ],
+                ));
+      });
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) widget.cues.refresh();
+    if (state == AppLifecycleState.resumed) _resume();
+  }
+
+  Future<void> _resume() async {
+    try {
+      final current = await widget.device.timeZone();
+      if (current != null) zones.getLocation(current);
+      if (mounted && current != _currentZoneId) {
+        setState(() => _currentZoneId = current);
+      }
+    } catch (_) {
+      // Preserve the last validated device zone.
+    }
+    try {
+      final now = DateTime.now();
+      await widget.store.templates
+          .materializeRecurrences(now, now.add(const Duration(days: 90)));
+    } catch (_) {
+      // The saved rules remain available in Templates for correction.
+    }
+    await widget.cues.refresh();
   }
 
   @override
@@ -145,13 +206,18 @@ class _TimeManagementAppState extends State<TimeManagementApp>
             brightness: Brightness.dark),
         home: PilotHome(
             store: widget.store,
+            zoneId: _currentZoneId,
             onPlan: () => navigator.currentState?.push(MaterialPageRoute<void>(
                 builder: (_) => PlanningHome(
-                    store: widget.store.planning, pilot: widget.store))),
+                    store: widget.store.planning,
+                    pilot: widget.store,
+                    templates: widget.store.templates))),
             onTemplates: () => navigator.currentState?.push(
                 MaterialPageRoute<void>(
                     builder: (_) => TemplateHome(
-                        store: widget.store.templates, pilot: widget.store))),
+                        store: widget.store.templates,
+                        pilot: widget.store,
+                        zoneId: _currentZoneId))),
             onDeviceSettings: () {
               navigator.currentState?.push(MaterialPageRoute<void>(
                   builder: (_) => DeviceSettings(
@@ -174,12 +240,11 @@ class _TimeManagementAppState extends State<TimeManagementApp>
                           _prompted.clear();
                           await widget.cues.refresh();
                         }))),
-            onCheckIn: () => navigator.currentState?.push(
-                MaterialPageRoute<void>(
-                    builder: (_) => ConfigurableCheckInHome(
-                        store: widget.store.alarms,
-                        pilot: widget.store,
-                        hasDeviation: _hasDeviation))),
+            onCheckIn: () => navigator.currentState?.push(MaterialPageRoute<void>(
+                builder: (_) => ConfigurableCheckInHome(
+                    store: widget.store.alarms,
+                    pilot: widget.store,
+                    hasDeviation: _hasDeviation))),
             onVoice: () {
               final context = navigator.currentState?.overlay?.context;
               if (context == null) return;
@@ -191,6 +256,7 @@ class _TimeManagementAppState extends State<TimeManagementApp>
                       device: widget.device,
                       alarmSettings: widget.store.alarms,
                       preferences: widget.store.voicePreferences,
+                      zoneId: _currentZoneId,
                       hasDeviation: _hasDeviation,
                       onFinishByHand: () => navigator.currentState?.push(
                           MaterialPageRoute<void>(

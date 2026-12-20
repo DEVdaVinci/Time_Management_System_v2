@@ -7,7 +7,9 @@ import 'package:time_management_system/data/alarm_settings_store.dart';
 import 'package:time_management_system/data/planning_store.dart';
 import 'package:time_management_system/data/sqlite_pilot_store.dart';
 import 'package:time_management_system/data/template_store.dart';
+import 'package:time_management_system/data/voice_preferences_store.dart';
 import 'package:time_management_system/domain/alarm_settings.dart';
+import 'package:time_management_system/domain/calendar_time.dart';
 import 'package:time_management_system/domain/pilot_store.dart';
 import 'package:time_management_system/domain/planning.dart';
 import 'package:time_management_system/domain/review.dart';
@@ -68,6 +70,7 @@ Future<void> _historicalDatabase(String path, int version) async {
           await ReviewStore.createSchema(db);
           await AlarmSettingsStore.createSchema(db);
         }
+        if (version >= 5) await VoicePreferencesStore.createSchema(db);
       });
   try {
     await db.insert('tasks', {
@@ -85,10 +88,14 @@ Future<void> _historicalDatabase(String path, int version) async {
           '[{"id":"s","title":"Read","required":1,"completed":0,"sourceId":null,"parentId":null}]',
       'actionCompletion': 0
     });
-    await db.insert(
-        'blocks',
-        PilotBlock(id: 'old-block', taskId: task.id, start: start, end: end)
-            .toRow());
+    await db.insert('blocks', {
+      'id': 'old-block',
+      'taskId': task.id,
+      'start': stamp(start),
+      'end': stamp(end),
+      'latestStart': null,
+      'latestEnd': null,
+    });
     await db.insert(
         'sessions',
         PilotSession(
@@ -147,14 +154,79 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  for (final version in [1, 2, 3, 4]) {
-    test('v$version migrates to v5 without losing linked history', () async {
+  test('block policies persist across restart and reject unknown task links',
+      () async {
+    final db = store = await SQLitePilotStore.open(path: path);
+    await db.saveTask(task);
+    const rest = PilotTask(id: 'rest', title: 'Nap', category: 'Rest');
+    await db.saveTask(rest);
+    final block = PilotBlock(
+        id: 'free',
+        taskId: task.id,
+        start: start,
+        end: end,
+        contextLabel: 'Free time',
+        allowedTaskIds: [rest.id],
+        allowedCategories: ['Rest'],
+        unrestricted: true,
+        zoneId: 'America/New_York');
+    await db.saveBlock(block);
+    await expectLater(
+        db.saveBlock(PilotBlock(
+            id: 'free',
+            taskId: task.id,
+            start: start,
+            end: end,
+            allowedTaskIds: ['missing'])),
+        throwsArgumentError);
+    await db.close();
+    store = null;
+    final reopened = store = await SQLitePilotStore.open(path: path);
+    final saved = (await reopened.blocks()).single;
+    expect(saved.contextLabel, 'Free time');
+    expect(saved.allowedTaskIds, [rest.id]);
+    expect(saved.allowedCategories, ['Rest']);
+    expect(saved.unrestricted, isTrue);
+    expect(saved.zoneId, 'America/New_York');
+    expect(saved.permits(rest), isTrue);
+  });
+
+  test('DST gap reports issue without dropping other materialized dates',
+      () async {
+    final db = store = await SQLitePilotStore.open(path: path);
+    await db.saveTask(task);
+    final rule = RepeatRule(
+        id: 'dst',
+        taskId: task.id,
+        startDay: DateTime(2026, 3, 1),
+        weekdays: {DateTime.sunday},
+        startMinute: 150,
+        minutes: 30,
+        zoneId: 'America/New_York');
+    await db.templates.saveRule(rule);
+    final issues = await db.templates
+        .materializeRecurrences(DateTime(2026, 3, 1), DateTime(2026, 3, 15));
+    expect(issues.single.issue, WallTimeIssue.gap);
+    expect((await db.blocks()).map((b) => b.id).toSet(),
+        {'recurrence:dst:2026-03-01', 'recurrence:dst:2026-03-15'});
+    expect((await db.blocks()).every((b) => b.zoneId == 'America/New_York'),
+        isTrue);
+  });
+
+  for (final version in [1, 2, 3, 4, 5]) {
+    test('v$version migrates to v6 without losing linked history', () async {
       await _historicalDatabase(path, version);
       final migrated = store = await SQLitePilotStore.open(path: path);
       final old = (await migrated.tasks()).single;
       expect(old.steps.single.title, 'Read');
       expect(old.tags, ['reading']);
-      expect((await migrated.blocks()).single.taskId, old.id);
+      final block = (await migrated.blocks()).single;
+      expect(block.taskId, old.id);
+      expect(block.contextLabel, 'Work');
+      expect(block.allowedTaskIds, isEmpty);
+      expect(block.allowedCategories, isEmpty);
+      expect(block.unrestricted, isFalse);
+      expect(block.zoneId, isNull);
       expect((await migrated.logs()).single.sessionId, 'old-session');
       expect((await migrated.sessions()).single.endedAt, end);
       if (version >= 2) {
@@ -171,7 +243,7 @@ void main() {
       store = null;
       final raw = await openDatabase(path);
       try {
-        expect(await raw.getVersion(), 5);
+        expect(await raw.getVersion(), 6);
         expect(await raw.rawQuery('PRAGMA foreign_key_check'), isEmpty);
       } finally {
         await raw.close();

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 final _random = Random.secure();
@@ -122,17 +123,44 @@ class PilotBlock {
       required this.start,
       required this.end,
       this.latestStart,
-      this.latestEnd});
+      this.latestEnd,
+      this.contextLabel = 'Work',
+      this.allowedTaskIds = const [],
+      this.allowedCategories = const [],
+      this.unrestricted = false,
+      this.zoneId});
   final String id, taskId;
   final DateTime start, end;
   final DateTime? latestStart, latestEnd;
+  final String contextLabel;
+  final List<String> allowedTaskIds, allowedCategories;
+  final bool unrestricted;
+
+  /// Original wall-clock zone, when known. Start/end remain absolute instants.
+  final String? zoneId;
+
+  bool permits(PilotTask? task) =>
+      unrestricted ||
+      (task != null &&
+          (taskId == task.id ||
+              allowedTaskIds.contains(task.id) ||
+              allowedCategories.contains(task.category)));
+
+  bool get hasExplicitAllowance =>
+      unrestricted || allowedTaskIds.isNotEmpty || allowedCategories.isNotEmpty;
+
   Row toRow() => {
         'id': id,
         'taskId': taskId,
         'start': stamp(start),
         'end': stamp(end),
         'latestStart': maybeStamp(latestStart),
-        'latestEnd': maybeStamp(latestEnd)
+        'latestEnd': maybeStamp(latestEnd),
+        'contextLabel': contextLabel,
+        'allowedTaskIds': jsonEncode(allowedTaskIds),
+        'allowedCategories': jsonEncode(allowedCategories),
+        'unrestricted': bit(unrestricted),
+        'zoneId': zoneId,
       };
   factory PilotBlock.fromRow(Row r) => PilotBlock(
       id: r['id'] as String,
@@ -140,7 +168,16 @@ class PilotBlock {
       start: time(r['start']),
       end: time(r['end']),
       latestStart: maybeTime(r['latestStart']),
-      latestEnd: maybeTime(r['latestEnd']));
+      latestEnd: maybeTime(r['latestEnd']),
+      contextLabel: r['contextLabel'] as String? ?? 'Work',
+      allowedTaskIds:
+          (jsonDecode(r['allowedTaskIds'] as String? ?? '[]') as List)
+              .cast<String>(),
+      allowedCategories:
+          (jsonDecode(r['allowedCategories'] as String? ?? '[]') as List)
+              .cast<String>(),
+      unrestricted: flag(r['unrestricted']),
+      zoneId: r['zoneId'] as String?);
 }
 
 class PilotLog {

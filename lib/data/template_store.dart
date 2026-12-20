@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
+import '../domain/calendar_time.dart';
 import '../domain/pilot_store.dart';
 import '../domain/templates.dart';
 
@@ -34,6 +35,7 @@ class TemplateStore {
   Future<void> saveTemplate(RoutineTemplate template) =>
       _save('routine_templates', template.toRow());
   Future<void> saveRule(RepeatRule rule) async {
+    if (rule.zoneId != null) dateInZone(rule.zoneId!, DateTime.now());
     rule.expand(rule.startDay, rule.startDay);
     await _db.transaction((db) async {
       final priorRows =
@@ -67,8 +69,16 @@ class TemplateStore {
     DateTime? through;
     for (final record in records) {
       final id = record['id'] as String;
-      final date = DateTime.tryParse(id.substring(prefix.length));
-      if (date == null || localDay(date).isBefore(localDay(now))) continue;
+      final date =
+          DateTime.tryParse('${id.substring(prefix.length)}T00:00:00Z');
+      final previousToday = previous.zoneId == null
+          ? civilDay(now)
+          : dateInZone(previous.zoneId!, now);
+      final nextToday =
+          next.zoneId == null ? civilDay(now) : dateInZone(next.zoneId!, now);
+      final firstToday =
+          previousToday.isBefore(nextToday) ? previousToday : nextToday;
+      if (date == null || date.isBefore(firstToday)) continue;
       if (through == null || date.isAfter(through)) through = date;
       if (record['skipped'] != 0) continue;
       final rows = await db.query('blocks', where: 'id=?', whereArgs: [id]);
@@ -78,7 +88,7 @@ class TemplateStore {
             where: 'id=?', whereArgs: [id]);
         continue;
       }
-      final oldBlocks = previous.expand(date, date);
+      final oldBlocks = previous.expandWithIssues(date, date).blocks;
       final current = PilotBlock.fromRow(rows.single);
       if (oldBlocks.isEmpty || !_matches(oldBlocks.single, rows.single)) {
         await db.update('schedule_instances', {'skipped': 2},
@@ -98,7 +108,9 @@ class TemplateStore {
     // If weekdays changed, create newly applicable dates within the future
     // materialization horizon. Skips and manual edits block duplicate inserts.
     if (through != null) {
-      for (final block in next.expand(localDay(now), through)) {
+      final first =
+          next.zoneId == null ? civilDay(now) : dateInZone(next.zoneId!, now);
+      for (final block in next.expand(first, through)) {
         if (block.start.isAfter(now)) await _insertNew(db, block);
       }
     }
@@ -127,18 +139,23 @@ class TemplateStore {
     onChanged?.call();
   }
 
-  Future<void> materializeRecurrences(DateTime from, DateTime through) async {
+  Future<List<WallTimeException>> materializeRecurrences(
+      DateTime from, DateTime through) async {
+    final issues = <WallTimeException>[];
     await _db.transaction((db) async {
       final recurrence = (await db.query('repeat_rules')).map((row) =>
           RepeatRule.fromRow((jsonDecode(row['payload'] as String) as Map)
               .cast<String, Object?>()));
       for (final rule in recurrence) {
-        for (final block in rule.expand(from, through)) {
+        final expansion = rule.expandWithIssues(from, through);
+        issues.addAll(expansion.issues);
+        for (final block in expansion.blocks) {
           await _insertNew(db, block);
         }
       }
     });
     onChanged?.call();
+    return List.unmodifiable(issues);
   }
 
   Future<void> skipOccurrence(String blockId) async {

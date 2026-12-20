@@ -1,4 +1,5 @@
 import 'pilot_store.dart';
+import 'calendar_time.dart';
 
 DateTime localDay(DateTime value) =>
     DateTime(value.year, value.month, value.day);
@@ -90,13 +91,20 @@ class RepeatRule {
       required this.startMinute,
       required this.minutes,
       this.endDay,
-      this.enabled = true});
+      this.enabled = true,
+      this.zoneId,
+      this.foldChoice});
   final String id, taskId;
   final DateTime startDay;
   final DateTime? endDay;
   final Set<int> weekdays;
   final int startMinute, minutes;
   final bool enabled;
+
+  /// Null is the legacy floating-local rule. Newly created rules should name a
+  /// zone, which remains fixed when the user travels.
+  final String? zoneId;
+  final FoldChoice? foldChoice;
   Row toRow() => {
         'id': id,
         'taskId': taskId,
@@ -105,46 +113,81 @@ class RepeatRule {
         'weekdays': weekdays.toList()..sort(),
         'startMinute': startMinute,
         'minutes': minutes,
-        'enabled': enabled
+        'enabled': enabled,
+        'zoneId': zoneId,
+        'foldChoice': foldChoice?.name,
+        if (zoneId != null) 'startDate': dateKey(startDay),
+        if (zoneId != null && endDay != null) 'endDate': dateKey(endDay!),
       };
   factory RepeatRule.fromRow(Row r) => RepeatRule(
       id: r['id'] as String,
       taskId: r['taskId'] as String,
-      startDay: time(r['startDay']),
-      endDay: maybeTime(r['endDay']),
+      startDay: r['startDate'] is String
+          ? DateTime.parse('${r['startDate']}T00:00:00Z')
+          : time(r['startDay']),
+      endDay: r['endDate'] is String
+          ? DateTime.parse('${r['endDate']}T00:00:00Z')
+          : maybeTime(r['endDay']),
       weekdays: (r['weekdays'] as List).cast<int>().toSet(),
       startMinute: r['startMinute'] as int,
       minutes: r['minutes'] as int,
-      enabled: r['enabled'] as bool);
+      enabled: r['enabled'] as bool,
+      zoneId: r['zoneId'] as String?,
+      foldChoice: r['foldChoice'] == null
+          ? null
+          : FoldChoice.values.byName(r['foldChoice'] as String));
   String occurrenceId(DateTime day) => 'recurrence:$id:${dateKey(day)}';
   List<PilotBlock> expand(DateTime from, DateTime through) {
-    if (!enabled) return [];
+    final expansion = expandWithIssues(from, through);
+    if (expansion.issues.isNotEmpty) throw expansion.issues.first;
+    return expansion.blocks;
+  }
+
+  /// Civil date bounds are inclusive. Callers may present unresolved transition
+  /// issues while retaining independently valid occurrences.
+  ({List<PilotBlock> blocks, List<WallTimeException> issues}) expandWithIssues(
+      DateTime from, DateTime through) {
+    if (!enabled) {
+      return (blocks: <PilotBlock>[], issues: <WallTimeException>[]);
+    }
+    final dayOf = zoneId == null ? localDay : civilDay;
+    final addDays = zoneId == null ? addLocalDays : addCivilDays;
     if (weekdays.isEmpty ||
         weekdays.any((value) => value < 1 || value > 7) ||
         minutes <= 0 ||
         startMinute < 0 ||
         startMinute >= 1440 ||
-        (endDay != null && localDay(endDay!).isBefore(localDay(startDay)))) {
+        (endDay != null && dayOf(endDay!).isBefore(dayOf(startDay)))) {
       throw ArgumentError('Invalid recurring schedule');
     }
-    final first = localDay(from).isAfter(localDay(startDay))
-        ? localDay(from)
-        : localDay(startDay);
-    final last = endDay != null && localDay(endDay!).isBefore(localDay(through))
-        ? localDay(endDay!)
-        : localDay(through);
+    final first =
+        dayOf(from).isAfter(dayOf(startDay)) ? dayOf(from) : dayOf(startDay);
+    final last = endDay != null && dayOf(endDay!).isBefore(dayOf(through))
+        ? dayOf(endDay!)
+        : dayOf(through);
     final result = <PilotBlock>[];
-    for (var day = first; !day.isAfter(last); day = addLocalDays(day, 1)) {
+    final issues = <WallTimeException>[];
+    for (var day = first; !day.isAfter(last); day = addDays(day, 1)) {
       if (!weekdays.contains(day.weekday)) continue;
-      final start = DateTime(
-          day.year, day.month, day.day, startMinute ~/ 60, startMinute % 60);
+      DateTime start;
+      try {
+        final zone = zoneId;
+        start = zone == null
+            ? DateTime(day.year, day.month, day.day, startMinute ~/ 60,
+                startMinute % 60)
+            : resolveWallTime(zone, day, startMinute).choose(fold: foldChoice);
+      } on WallTimeException catch (issue) {
+        issues.add(issue);
+        continue;
+      }
       result.add(PilotBlock(
           id: occurrenceId(day),
           taskId: taskId,
           start: start,
-          end: start.add(Duration(minutes: minutes))));
+          end: start.add(Duration(minutes: minutes)),
+          zoneId: zoneId));
     }
-    return result;
+    return (blocks: result, issues: issues);
   }
 }
 
@@ -158,7 +201,10 @@ class TemplatePreview {
 
 TemplatePreview previewTemplate(RoutineTemplate template, DateTime date,
     List<PilotTask> tasks, Map<String, String> selections,
-    {List<String>? order, int? anchorMinute}) {
+    {List<String>? order,
+    int? anchorMinute,
+    String? zoneId,
+    FoldChoice? foldChoice}) {
   if (template.capacityMinutes <= 0 ||
       template.anchorMinute < 0 ||
       template.anchorMinute >= 1440 ||
@@ -179,8 +225,10 @@ TemplatePreview previewTemplate(RoutineTemplate template, DateTime date,
   }
   final minute = anchorMinute ?? template.anchorMinute;
   if (minute < 0 || minute >= 1440) throw ArgumentError('Invalid anchor');
-  var cursor =
-      DateTime(date.year, date.month, date.day, minute ~/ 60, minute % 60);
+  DateTime fixedTime(int minute) => zoneId == null
+      ? DateTime(date.year, date.month, date.day, minute ~/ 60, minute % 60)
+      : resolveWallTime(zoneId, date, minute).choose(fold: foldChoice);
+  var cursor = fixedTime(minute);
   final blocks = <PilotBlock>[];
   for (final id in ordered) {
     final slot = template.slots.firstWhere((value) => value.id == id);
@@ -203,7 +251,7 @@ TemplatePreview previewTemplate(RoutineTemplate template, DateTime date,
     final fixed = slot.fixedMinute;
     final start = fixed == null
         ? cursor.add(Duration(minutes: slot.relativeMinutes))
-        : DateTime(date.year, date.month, date.day, fixed ~/ 60, fixed % 60);
+        : fixedTime(fixed);
     if (template.ordered && blocks.isNotEmpty && start.isBefore(cursor)) {
       throw StateError('Fixed anchor conflicts with the required order.');
     }
@@ -212,7 +260,8 @@ TemplatePreview previewTemplate(RoutineTemplate template, DateTime date,
         id: 'template:${template.id}:${dateKey(date)}:${slot.id}',
         taskId: taskId,
         start: start,
-        end: end));
+        end: end,
+        zoneId: zoneId));
     cursor = end;
   }
   final sorted = [...blocks]..sort((a, b) => a.start.compareTo(b.start));

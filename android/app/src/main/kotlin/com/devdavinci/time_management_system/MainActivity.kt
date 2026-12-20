@@ -43,6 +43,7 @@ class MainActivity : FlutterActivity() {
                         "exactAlarms" to (Build.VERSION.SDK_INT < 31 || getSystemService(AlarmManager::class.java).canScheduleExactAlarms()),
                         "offlineSpeech" to (speechReady && offlineVoice() != null)
                     ))
+                    "timeZone" -> result.success(java.util.TimeZone.getDefault().id)
                     "requestMic" -> {
                         requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 21)
                         result.success(null)

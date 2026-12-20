@@ -60,4 +60,25 @@ void main() {
     expect((await store.checkIns()).single.physicalEnergy, 8);
     expect(await store.alarms.pending(), isNull);
   });
+
+  test('voice asks to resolve an ambiguous or nonexistent local time',
+      () async {
+    final zoned =
+        VoiceCommands(store, clock: () => now, zoneId: 'America/Chicago');
+    await zoned.submit('Create task Study');
+    await zoned.submit('Read the chapter');
+    expect(
+        await zoned
+            .submit('Schedule Study 2027-03-14 at 2:30 AM for 20 minutes'),
+        contains('does not exist'));
+    expect(await zoned.submit('3:30 AM'), contains('Scheduled'));
+    expect(
+        await zoned
+            .submit('Schedule Study 2027-11-07 at 1:30 AM for 20 minutes'),
+        contains('occurs twice'));
+    expect(await zoned.submit('later'), contains('Scheduled'));
+    final blocks = await store.blocks();
+    expect(blocks.last.start.toUtc(), DateTime.utc(2027, 11, 7, 7, 30));
+    expect(blocks.last.zoneId, 'America/Chicago');
+  });
 }

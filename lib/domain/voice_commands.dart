@@ -1,16 +1,21 @@
 import 'pilot_store.dart';
 import 'alarm_settings.dart';
 import '../data/alarm_settings_store.dart';
+import 'calendar_time.dart';
 
 /// Deterministic voice and typed operations share the same input validation.
 class VoiceCommands {
   VoiceCommands(this.store,
-      {DateTime Function()? clock, this.alarmSettings, this.hasDeviation})
+      {DateTime Function()? clock,
+      this.alarmSettings,
+      this.hasDeviation,
+      this.zoneId})
       : clock = clock ?? DateTime.now;
   final PilotStore store;
   final DateTime Function() clock;
   final AlarmSettingsStore? alarmSettings;
   final Future<bool> Function()? hasDeviation;
+  final String? zoneId;
   ConfigurableCheckIn? _checkIn;
   final Map<String, String> _fields = {};
   String? _operation;
@@ -23,6 +28,7 @@ class VoiceCommands {
 
   String _ask(String field, String question) {
     _waiting = field;
+    _lastResponse = question;
     return question;
   }
 
@@ -71,6 +77,7 @@ class VoiceCommands {
       } else {
         _fields[waiting] = text;
         if (waiting == 'title') _fields.remove('taskId');
+        if (waiting == 'date' || waiting == 'time') _fields.remove('fold');
       }
       _waiting = null;
     } else if (_operation == null) {
@@ -281,6 +288,32 @@ class VoiceCommands {
     return (hour, minute);
   }
 
+  DateTime? _resolveScheduledTime(DateTime day, (int, int) clockTime) {
+    final zone = zoneId;
+    if (zone == null) {
+      return DateTime(day.year, day.month, day.day, clockTime.$1, clockTime.$2);
+    }
+    final resolution =
+        resolveWallTime(zone, day, clockTime.$1 * 60 + clockTime.$2);
+    if (resolution.isGap) {
+      _ask('time',
+          'That local time does not exist on this date. Choose a different time.');
+      return null;
+    }
+    final choice = _fields['fold']?.toLowerCase();
+    if (resolution.isRepeated && choice != 'earlier' && choice != 'later') {
+      _ask('fold',
+          'That time occurs twice. Earlier offset ${resolution.candidates.first.offsetLabel} or later offset ${resolution.candidates.last.offsetLabel}?');
+      return null;
+    }
+    return resolution.choose(
+        fold: choice == 'earlier'
+            ? FoldChoice.earlier
+            : choice == 'later'
+                ? FoldChoice.later
+                : null);
+  }
+
   Future<String> _advance() async {
     final operation = _operation!;
     final now = clock();
@@ -480,14 +513,16 @@ class VoiceCommands {
         return _ask(
             'time', 'What time? Include AM or PM, or use 24-hour time.');
       }
-      final start = DateTime(date.year, date.month, date.day, time.$1, time.$2);
+      final start = _resolveScheduledTime(date, time);
+      if (start == null) return _lastResponse!;
       await store.saveBlock(PilotBlock(
           id: newId(),
           taskId: matches.single.id,
           start: start,
-          end: start.add(Duration(minutes: minutes))));
+          end: start.add(Duration(minutes: minutes)),
+          zoneId: zoneId));
       cancel();
-      return 'Scheduled $title for $minutes minutes at ${start.toString().substring(0, 16)}.';
+      return 'Scheduled $title for $minutes minutes at ${start.toLocal().toString().substring(0, 16)}.';
     }
     if (operation == 'reminder') {
       DateTime? due = DateTime.tryParse(_fields['instant'] ?? '');
@@ -504,7 +539,8 @@ class VoiceCommands {
           return _ask(
               'time', 'What time? Include AM or PM, or use 24-hour time.');
         }
-        due = DateTime(date.year, date.month, date.day, time.$1, time.$2);
+        due = _resolveScheduledTime(date, time);
+        if (due == null) return _lastResponse!;
       }
       if (!due.isAfter(now)) {
         _fields.remove('instant');
@@ -514,7 +550,7 @@ class VoiceCommands {
       await store
           .saveReminder(PilotReminder(id: newId(), title: title, dueAt: due));
       cancel();
-      return 'Reminder saved: $title, ${due.toString().substring(0, 16)}.';
+      return 'Reminder saved: $title, ${due.toLocal().toString().substring(0, 16)}.';
     }
     cancel();
     return 'Unknown command.';

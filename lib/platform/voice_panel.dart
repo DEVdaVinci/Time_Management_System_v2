@@ -13,6 +13,7 @@ class VoicePanel extends StatefulWidget {
       this.alarmSettings,
       this.hasDeviation,
       this.preferences,
+      this.zoneId,
       this.onFinishByHand,
       super.key});
   final PilotStore store;
@@ -20,6 +21,7 @@ class VoicePanel extends StatefulWidget {
   final AlarmSettingsStore? alarmSettings;
   final Future<bool> Function()? hasDeviation;
   final VoicePreferencesStore? preferences;
+  final String? zoneId;
   final VoidCallback? onFinishByHand;
 
   @override
@@ -29,7 +31,9 @@ class VoicePanel extends StatefulWidget {
 class _VoicePanelState extends State<VoicePanel> {
   final controller = TextEditingController();
   late final commands = VoiceCommands(widget.store,
-      alarmSettings: widget.alarmSettings, hasDeviation: widget.hasDeviation);
+      alarmSettings: widget.alarmSettings,
+      hasDeviation: widget.hasDeviation,
+      zoneId: widget.zoneId);
   String message = 'Enter a command or tap Listen.';
   bool busy = false;
   bool speak = true;
