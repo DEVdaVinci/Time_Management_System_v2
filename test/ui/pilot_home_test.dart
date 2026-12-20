@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:time_management_system/domain/pilot_store.dart' hide Row;
+import 'package:time_management_system/domain/review.dart';
 import 'package:time_management_system/ui/pilot_home.dart';
 
 class MemoryPilotStore implements PilotStore {
@@ -61,7 +62,10 @@ class MemoryPilotStore implements PilotStore {
     final previous = openSession;
     await stopSession(item.startedAt);
     final resume = item.mode == 'break'
-        ? (previous?.taskId ?? item.taskId)
+        ? (item.resumeTaskId ??
+            (previous?.mode == 'break'
+                ? previous?.resumeTaskId
+                : previous?.taskId))
         : item.resumeTaskId;
     await saveSession(PilotSession(
         id: item.id,
@@ -101,11 +105,13 @@ class MemoryPilotStore implements PilotStore {
   }
 }
 
-Future<void> pumpShell(WidgetTester tester, MemoryPilotStore store) async {
+Future<void> pumpShell(WidgetTester tester, MemoryPilotStore store,
+    {Future<ReviewSettings> Function()? loadReviewSettings}) async {
   // Use a typical small screen, with sufficient height for scrollable forms.
   await tester.binding.setSurfaceSize(const Size(412, 840));
   await tester.pumpWidget(MaterialApp(
-      theme: ThemeData(useMaterial3: true), home: PilotHome(store: store)));
+      theme: ThemeData(useMaterial3: true),
+      home: PilotHome(store: store, loadReviewSettings: loadReviewSettings)));
   await tester.pumpAndSettle();
 }
 
@@ -141,11 +147,52 @@ Future<void> confirmPicker(WidgetTester tester) async {
 
 void main() {
   testWidgets(
+      'approved break activity is separate from the retained work target',
+      (tester) async {
+    final store = MemoryPilotStore();
+    await store.saveTask(const PilotTask(id: 'reading', title: 'Reading'));
+    await store.saveTask(const PilotTask(id: 'water', title: 'Drink water'));
+    await store.saveTask(const PilotTask(
+        id: 'walk', title: 'Take a walk', category: 'Recovery'));
+    await store
+        .saveTask(const PilotTask(id: 'other', title: 'Unapproved activity'));
+    await pumpShell(tester, store,
+        loadReviewSettings: () async => const ReviewSettings(
+            breakTaskIds: ['water'], breakCategories: ['Recovery']));
+    try {
+      await tapVisible(tester, find.text('Start work'));
+      await tapVisible(tester, find.text('Reading'));
+      await tapVisible(tester, find.text('Break'));
+      await tapVisible(tester, find.text('15 minutes'));
+      expect(find.text('Drink water'), findsOneWidget);
+      expect(find.text('Take a walk'), findsOneWidget);
+      expect(find.text('Unapproved activity'), findsNothing);
+      await tapVisible(tester, find.text('Take a walk'));
+      expect(store.openSession?.taskId, 'walk');
+      expect(store.openSession?.resumeTaskId, 'reading');
+      expect(find.text('Resume: Reading'), findsOneWidget);
+      await tapVisible(tester, find.text('Resume work'));
+      expect(store.openSession?.taskId, 'reading');
+      await tapVisible(tester, find.text('Break'));
+      await tapVisible(tester, find.text('5 minutes'));
+      await tapVisible(tester, find.text('Drink water'));
+      await tapVisible(tester, find.text('Stop'));
+      final activity = tester.widget<TextField>(field('Activity'));
+      expect(activity.controller?.text, 'Drink water');
+      await tapVisible(tester, find.text('Cancel'));
+      expect(tester.takeException(), isNull);
+    } finally {
+      await closeShell(tester, store);
+    }
+  });
+  testWidgets(
       'create a direct-action task, filter, complete, reopen, and capture a distraction',
       (tester) async {
     final store = MemoryPilotStore();
     await pumpShell(tester, store);
     try {
+      expect(find.text('Save for later').hitTestable(), findsOneWidget);
+      expect(find.text('Log time').hitTestable(), findsOneWidget);
       await nav(tester, 'Tasks');
       await tapVisible(tester, find.text('New task'));
       await tester.enterText(field('Title'), 'Read a chapter');

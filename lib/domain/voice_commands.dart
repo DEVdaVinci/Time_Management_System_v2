@@ -326,6 +326,10 @@ class VoiceCommands {
         cancel();
         return 'No active break to resume.';
       }
+      if (open.resumeTaskId == null) {
+        cancel();
+        return 'No previous work to resume. Choose a task from Today.';
+      }
       await store.startSession(
           PilotSession(id: newId(), taskId: open.resumeTaskId, startedAt: now));
       cancel();
@@ -464,7 +468,8 @@ class VoiceCommands {
             startedAt: now,
             mode: 'break',
             plannedEnd: now.add(Duration(minutes: minutes)),
-            resumeTaskId: open?.taskId ?? open?.resumeTaskId));
+            resumeTaskId:
+                open?.mode == 'break' ? open?.resumeTaskId : open?.taskId));
         cancel();
         return 'Started a $minutes-minute break.';
       }

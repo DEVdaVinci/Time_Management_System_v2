@@ -369,8 +369,10 @@ class _ReviewHomeState extends State<ReviewHome> {
       Future<void> Function() save) async {
     String? error;
     var saving = false;
-    await showDialog<void>(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<void>(
         context: context,
+        themes: InheritedTheme.capture(from: context, to: navigator.context),
         builder: (dialogContext) => StatefulBuilder(
             builder: (context, update) => AlertDialog(
                   title: Text(title),
@@ -418,5 +420,7 @@ class _ReviewHomeState extends State<ReviewHome> {
                         child: const Text('Save'))
                   ],
                 )));
+    await navigator.push(route);
+    await route.completed;
   }
 }

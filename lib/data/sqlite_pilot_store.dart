@@ -296,7 +296,9 @@ class SQLitePilotStore implements PilotStore {
             where: 'id = ?', whereArgs: [previous.id]);
         if (item.mode == 'break' && item.resumeTaskId == null) {
           final row = item.toRow();
-          row['resumeTaskId'] = previous.taskId ?? previous.resumeTaskId;
+          row['resumeTaskId'] = previous.mode == 'break'
+              ? previous.resumeTaskId
+              : previous.taskId;
           await db.insert('sessions', row);
           return;
         }

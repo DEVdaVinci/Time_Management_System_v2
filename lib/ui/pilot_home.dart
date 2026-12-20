@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:timezone/timezone.dart' as tz;
 
 import '../domain/pilot_store.dart' hide Row;
+import '../domain/review.dart';
 import '../domain/calendar_time.dart';
 import 'calendar_grid.dart';
 
@@ -20,7 +21,8 @@ class PilotHome extends StatefulWidget {
       this.onAlarms,
       this.onCheckIn,
       this.onBackup,
-      this.zoneId});
+      this.zoneId,
+      this.loadReviewSettings});
 
   final PilotStore store;
   final VoidCallback? onVoice;
@@ -32,6 +34,7 @@ class PilotHome extends StatefulWidget {
   final VoidCallback? onCheckIn;
   final VoidCallback? onBackup;
   final String? zoneId;
+  final Future<ReviewSettings> Function()? loadReviewSettings;
 
   @override
   State<PilotHome> createState() => _PilotHomeState();
@@ -173,21 +176,24 @@ class _PilotHomeState extends State<PilotHome> {
             IconButton(
                 tooltip: 'Life plan and goals',
                 onPressed: widget.onPlan,
-                icon: const Icon(Icons.flag_outlined)),
+                icon: const Icon(Icons.flag_outlined,
+                    semanticLabel: 'Life plan and goals')),
           if (widget.onTemplates != null && _index == 2)
             IconButton(
                 tooltip: 'Schedule templates',
                 onPressed: widget.onTemplates,
-                icon: const Icon(Icons.dashboard_customize_outlined)),
+                icon: const Icon(Icons.dashboard_customize_outlined,
+                    semanticLabel: 'Schedule templates')),
           IconButton(
             tooltip: 'Voice',
             onPressed: widget.onVoice ?? () => _showSettings(),
-            icon: const Icon(Icons.mic_none_rounded),
+            icon: const Icon(Icons.mic_none_rounded, semanticLabel: 'Voice'),
           ),
           IconButton(
             tooltip: 'Settings',
             onPressed: _showSettings,
-            icon: const Icon(Icons.settings_outlined),
+            icon:
+                const Icon(Icons.settings_outlined, semanticLabel: 'Settings'),
           ),
           const SizedBox(width: 6),
         ],
@@ -292,7 +298,9 @@ class _PilotHomeState extends State<PilotHome> {
               const SizedBox(height: 10),
               Text(
                   session != null
-                      ? _title(session.taskId)
+                      ? session.mode == 'break' && session.taskId == null
+                          ? 'Break'
+                          : _title(session.taskId)
                       : current.isNotEmpty
                           ? _title(current.first.taskId)
                           : 'What matters today?',
@@ -310,6 +318,8 @@ class _PilotHomeState extends State<PilotHome> {
                     .join(' · ')),
               if (session != null)
                 Text('Started at ${_time(session.startedAt)}'),
+              if (session?.mode == 'break' && session?.resumeTaskId != null)
+                Text('Resume: ${_title(session!.resumeTaskId)}'),
               if (session == null &&
                   current.isNotEmpty &&
                   (_task(current.first.taskId)?.purpose.isNotEmpty ?? false))
@@ -417,17 +427,54 @@ class _PilotHomeState extends State<PilotHome> {
                     child: Text('$minutes minutes')),
             ]));
     if (duration == null || !mounted) return;
+    String? breakTaskId;
+    try {
+      final settings =
+          await widget.loadReviewSettings?.call() ?? const ReviewSettings();
+      if (!mounted) return;
+      final approved = _tasks
+          .where((task) =>
+              !task.archived &&
+              (settings.breakTaskIds.contains(task.id) ||
+                  settings.breakCategories.contains(task.category)))
+          .toList();
+      if (approved.isNotEmpty) {
+        final selection = await showDialog<String>(
+            context: context,
+            builder: (context) => SimpleDialog(
+                  title: const Text('Choose a break activity'),
+                  children: [
+                    SimpleDialogOption(
+                        onPressed: () => Navigator.pop(context, ''),
+                        child: const Text('No specific activity')),
+                    for (final task in approved)
+                      SimpleDialogOption(
+                          onPressed: () => Navigator.pop(context, task.id),
+                          child: Text(task.title)),
+                  ],
+                ));
+        if (selection == null || !mounted) return;
+        breakTaskId = selection.isEmpty ? null : selection;
+      }
+    } catch (error) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not read Break List: $error')));
+      return;
+    }
     final now = DateTime.now();
     await _perform(() => _store.startSession(PilotSession(
         id: newId(),
-        taskId: session?.taskId,
+        taskId: breakTaskId,
         startedAt: now,
         mode: 'break',
+        resumeTaskId:
+            session?.mode == 'break' ? session?.resumeTaskId : session?.taskId,
         plannedEnd: now.add(Duration(minutes: duration)))));
   }
 
   Future<void> _resume() async {
-    final id = _currentSession?.resumeTaskId ?? _currentSession?.taskId;
+    final id = _currentSession?.resumeTaskId;
     if (id == null) return _startWork();
     await _perform(() => _store.startSession(
         PilotSession(id: newId(), taskId: id, startedAt: DateTime.now())));
@@ -440,7 +487,9 @@ class _PilotHomeState extends State<PilotHome> {
     final draft = PilotLog(
         id: newId(),
         taskId: session.taskId,
-        title: session.mode == 'break' ? 'Break' : _title(session.taskId),
+        title: session.mode == 'break' && session.taskId == null
+            ? 'Break'
+            : _title(session.taskId),
         start: session.startedAt,
         end: stop,
         context: session.mode);

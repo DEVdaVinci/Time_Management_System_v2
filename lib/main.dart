@@ -207,6 +207,7 @@ class _TimeManagementAppState extends State<TimeManagementApp>
         home: PilotHome(
             store: widget.store,
             zoneId: _currentZoneId,
+            loadReviewSettings: widget.store.review.settings,
             onPlan: () => navigator.currentState?.push(MaterialPageRoute<void>(
                 builder: (_) => PlanningHome(
                     store: widget.store.planning,
