@@ -234,12 +234,29 @@ class _PilotHomeState extends State<PilotHome> {
     final tasks = await _store.tasks();
     final definitions =
         await widget.planning?.definitions() ?? <WorkDefinition>[];
+    final now = DateTime.now();
+    final from = now.subtract(const Duration(days: 30));
+    final source = _store;
+    final logs = source is DayLogQuery
+        ? await (source as DayLogQuery).logsForPeriod(from, now)
+        : (await source.logs()).where((log) => log.end.isAfter(from)).toList();
+    final counts = <String, int>{};
+    final lastUsed = <String, DateTime>{};
+    for (final log in logs) {
+      final id = log.taskId ?? log.definitionId;
+      if (id == null) continue;
+      counts[id] = (counts[id] ?? 0) + 1;
+      if (lastUsed[id] == null || lastUsed[id]!.isBefore(log.end))
+        lastUsed[id] = log.end;
+    }
     return [
       for (final task in tasks.where((t) => !t.archived))
         SelectableObject(
             ref: ObjectRef(OrganizationKind.task, task.id),
             title: task.title,
-            subtitle: task.description),
+            subtitle: task.description,
+            lastUsedAt: lastUsed[task.id],
+            useCount: counts[task.id] ?? 0),
       for (final definition in definitions.where((d) => !d.archived))
         SelectableObject(
             ref: ObjectRef(
@@ -248,7 +265,9 @@ class _PilotHomeState extends State<PilotHome> {
                     : OrganizationKind.activity,
                 definition.id),
             title: definition.title,
-            subtitle: definition.description),
+            subtitle: definition.description,
+            lastUsedAt: lastUsed[definition.id],
+            useCount: counts[definition.id] ?? 0),
     ];
   }
 
