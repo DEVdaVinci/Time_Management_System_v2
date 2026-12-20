@@ -84,8 +84,10 @@ class _TimeManagementAppState extends State<TimeManagementApp>
     with WidgetsBindingObserver {
   final navigator = GlobalKey<NavigatorState>();
   late String? _currentZoneId = widget.zoneId;
-  StreamSubscription<void>? _reviewSubscription;
+  StreamSubscription<String?>? _reviewSubscription;
   final _prompted = <String>{};
+  final _queuedReviewIds = <String>{};
+  bool _queuedFullReview = false;
   bool _reviewing = false;
   bool _checkInOpen = false;
   late AppearancePreferences _appearance = widget.initialAppearance;
@@ -94,7 +96,7 @@ class _TimeManagementAppState extends State<TimeManagementApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _reviewSubscription = widget.store.changes.listen((_) => _checkDeviation());
+    _reviewSubscription = widget.store.logChanges.listen(_queueDeviation);
     _reloadAppearance();
     widget.device.setCheckInRequestHandler(_consumeCheckInRequest);
     WidgetsBinding.instance
@@ -197,17 +199,30 @@ class _TimeManagementAppState extends State<TimeManagementApp>
     super.dispose();
   }
 
+  void _queueDeviation(String? logId) {
+    if (logId == null) {
+      _queuedFullReview = true;
+    } else {
+      _queuedReviewIds.add(logId);
+    }
+    _checkDeviation();
+  }
+
   Future<void> _checkDeviation() async {
     if (_reviewing || !mounted) return;
     _reviewing = true;
+    final logIds = _queuedFullReview ? null : _queuedReviewIds.toSet();
+    _queuedFullReview = false;
+    _queuedReviewIds.clear();
     try {
       final settings = await widget.store.review.settings();
       if (settings.mode != DeviationMode.immediate) return;
       final pending = await widget.store.review
-          .pending(widget.store, widget.store.planning);
+          .pending(widget.store, widget.store.planning, logIds: logIds);
       final fresh = pending
           .where((item) => !_prompted.contains(item.fingerprint))
           .toList();
+      if (fresh.isEmpty) return;
       final intendedIds = fresh
           .expand((item) => item.segments
               .where((segment) => segment.needsReview)
@@ -224,7 +239,7 @@ class _TimeManagementAppState extends State<TimeManagementApp>
           .where((task) => !task.archived && !task.effectiveCompleted)
           .toList();
       final context = navigator.currentState?.overlay?.context;
-      if (context == null || !context.mounted || fresh.isEmpty) return;
+      if (context == null || !context.mounted) return;
       _prompted.addAll(fresh.map((item) => item.fingerprint));
       var reason = '';
       final action = await showDialog<String>(
@@ -292,6 +307,9 @@ class _TimeManagementAppState extends State<TimeManagementApp>
       debugPrint('Review could not refresh: ${error.runtimeType}');
     } finally {
       _reviewing = false;
+      if (mounted && (_queuedFullReview || _queuedReviewIds.isNotEmpty)) {
+        _checkDeviation();
+      }
     }
   }
 
