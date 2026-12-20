@@ -247,11 +247,11 @@ void main() {
           widget is TextField && widget.decoration?.hintText == 'Search tasks');
       await tester.enterText(search, 'Task 999');
       await tester.pumpAndSettle();
-      expect(find.text('Task 999'), findsOneWidget);
+      expect(find.widgetWithText(ListTile, 'Task 999'), findsOneWidget);
       await nav(tester, 'Today');
       await nav(tester, 'Tasks');
       expect(tester.widget<TextField>(search).controller?.text, 'Task 999');
-      expect(find.text('Task 999'), findsOneWidget);
+      expect(find.widgetWithText(ListTile, 'Task 999'), findsOneWidget);
       expect(tester.takeException(), isNull);
     } finally {
       await closeShell(tester, store);
