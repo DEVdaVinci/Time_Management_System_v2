@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import '../data/alarm_settings_store.dart';
 import '../domain/alarm_settings.dart';
+import '../domain/calendar_time.dart';
 import '../domain/pilot_store.dart' hide Row;
 
 class AlarmSettingsHome extends StatefulWidget {
-  const AlarmSettingsHome({super.key, required this.store});
+  const AlarmSettingsHome({super.key, required this.store, this.zoneId});
   final AlarmSettingsStore store;
+  final String? zoneId;
   @override
   State<AlarmSettingsHome> createState() => _AlarmSettingsHomeState();
 }
@@ -70,7 +72,8 @@ class _AlarmSettingsHomeState extends State<AlarmSettingsHome> {
                 ...rules.map((rule) => Card(
                         child: ListTile(
                       title: Text(rule.title),
-                      subtitle: Text('${_describeRule(rule)} · ${rule.sound}'),
+                      subtitle: Text('${_describeRule(rule)} · ${rule.sound}'
+                          '${rule.opensCheckIn ? ' · Check-in' : ''}'),
                       onTap: () => _editRule(rule),
                       trailing: Semantics(
                           label: 'Enable ${rule.title}',
@@ -155,8 +158,11 @@ class _AlarmSettingsHomeState extends State<AlarmSettingsHome> {
   }
 
   Future<void> _editRule([AlarmRule? rule]) async {
-    final item = await Navigator.push<AlarmRule>(context,
-        MaterialPageRoute(builder: (_) => _AlarmEditor(original: rule)));
+    final item = await Navigator.push<AlarmRule>(
+        context,
+        MaterialPageRoute(
+            builder: (_) =>
+                _AlarmEditor(original: rule, zoneId: widget.zoneId)));
     if (item != null) await _write(() => widget.store.saveRule(item));
   }
 
@@ -227,8 +233,9 @@ class _AlarmSettingsHomeState extends State<AlarmSettingsHome> {
 }
 
 class _AlarmEditor extends StatefulWidget {
-  const _AlarmEditor({required this.original});
+  const _AlarmEditor({required this.original, this.zoneId});
   final AlarmRule? original;
+  final String? zoneId;
   @override
   State<_AlarmEditor> createState() => _AlarmEditorState();
 }
@@ -244,6 +251,7 @@ class _AlarmEditorState extends State<_AlarmEditor> {
   late String eventMode = widget.original?.eventMode ?? 'break';
   late String sound = widget.original?.sound ?? 'default';
   late bool spoken = widget.original?.spoken ?? false;
+  late bool opensCheckIn = widget.original?.opensCheckIn ?? false;
   late bool enabled = widget.original?.enabled ?? true;
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -321,6 +329,12 @@ class _AlarmEditorState extends State<_AlarmEditor> {
               value: spoken,
               onChanged: (v) => setState(() => spoken = v)),
           SwitchListTile(
+              title: const Text('Check-in reminder'),
+              subtitle: const Text(
+                  'Open your check-in when you tap the notification.'),
+              value: opensCheckIn,
+              onChanged: (v) => setState(() => opensCheckIn = v)),
+          SwitchListTile(
               title: const Text('Enabled'),
               value: enabled,
               onChanged: (v) => setState(() => enabled = v)),
@@ -330,17 +344,52 @@ class _AlarmEditorState extends State<_AlarmEditor> {
         ]),
       );
   Future<void> _pickAnchor() async {
+    final current = anchor.toLocal();
     final date = await showDatePicker(
         context: context,
-        initialDate: anchor,
+        initialDate: current,
         firstDate: DateTime(2000),
         lastDate: DateTime(2100));
     if (date == null || !mounted) return;
     final value = await showTimePicker(
-        context: context, initialTime: TimeOfDay.fromDateTime(anchor));
-    if (value != null && mounted) {
+        context: context, initialTime: TimeOfDay.fromDateTime(current));
+    if (value == null || !mounted) return;
+    final zone = widget.zoneId;
+    if (zone == null) {
       setState(() => anchor =
           DateTime(date.year, date.month, date.day, value.hour, value.minute));
+      return;
+    }
+    final resolved =
+        resolveWallTime(zone, date, value.hour * 60 + value.minute);
+    if (resolved.isGap) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+              WallTimeException(WallTimeIssue.gap, zone, date, resolved.minute)
+                  .toString())));
+      return;
+    }
+    if (resolved.isRepeated) {
+      final fold = await showDialog<FoldChoice>(
+          context: context,
+          builder: (context) => SimpleDialog(
+                  title: const Text('This clock time occurs twice'),
+                  children: [
+                    SimpleDialogOption(
+                        onPressed: () =>
+                            Navigator.pop(context, FoldChoice.earlier),
+                        child: Text(
+                            'Earlier (${resolved.candidates.first.offsetLabel})')),
+                    SimpleDialogOption(
+                        onPressed: () =>
+                            Navigator.pop(context, FoldChoice.later),
+                        child: Text(
+                            'Later (${resolved.candidates.last.offsetLabel})')),
+                  ]));
+      if (fold == null || !mounted) return;
+      setState(() => anchor = resolved.choose(fold: fold));
+    } else {
+      setState(() => anchor = resolved.choose());
     }
   }
 
@@ -353,6 +402,7 @@ class _AlarmEditorState extends State<_AlarmEditor> {
         message: message,
         sound: sound,
         spoken: spoken,
+        opensCheckIn: opensCheckIn,
         enabled: enabled,
         delaySeconds: int.tryParse(seconds) ?? 0,
         fractionPercent: int.tryParse(fraction) ?? 0,

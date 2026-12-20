@@ -81,12 +81,16 @@ class _TimeManagementAppState extends State<TimeManagementApp>
   StreamSubscription<void>? _reviewSubscription;
   final _prompted = <String>{};
   bool _reviewing = false;
+  bool _checkInOpen = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _reviewSubscription = widget.store.changes.listen((_) => _checkDeviation());
+    widget.device.setCheckInRequestHandler(_consumeCheckInRequest);
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _consumeCheckInRequest());
     if (widget.initialTimeIssues.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final routeContext = navigator.currentState?.overlay?.context;
@@ -111,7 +115,35 @@ class _TimeManagementAppState extends State<TimeManagementApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _resume();
+    if (state == AppLifecycleState.resumed) {
+      _consumeCheckInRequest();
+      _resume();
+    }
+  }
+
+  Future<void> _consumeCheckInRequest() async {
+    if (!mounted || navigator.currentState == null) return;
+    try {
+      final pending = await widget.device.consumePendingCheckIn();
+      if (pending && mounted) await _openCheckIn();
+    } catch (_) {
+      // Manual check-in remains available when the device channel is absent.
+    }
+  }
+
+  Future<void> _openCheckIn() async {
+    final nav = navigator.currentState;
+    if (!mounted || nav == null || _checkInOpen) return;
+    _checkInOpen = true;
+    try {
+      await nav.push(MaterialPageRoute<void>(
+          builder: (_) => ConfigurableCheckInHome(
+              store: widget.store.alarms,
+              pilot: widget.store,
+              hasDeviation: _hasDeviation)));
+    } finally {
+      _checkInOpen = false;
+    }
   }
 
   Future<void> _resume() async {
@@ -137,6 +169,7 @@ class _TimeManagementAppState extends State<TimeManagementApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.device.setCheckInRequestHandler(null);
     widget.cues.dispose();
     _reviewSubscription?.cancel();
     super.dispose();
@@ -282,13 +315,16 @@ class _TimeManagementAppState extends State<TimeManagementApp>
                       onRefresh: widget.cues.refresh,
                       cueStatus: () => widget.cues.lastError)));
             },
-            onReview: () => navigator.currentState?.push(MaterialPageRoute<void>(
-                builder: (_) => ReviewHome(
-                    store: widget.store.review,
-                    pilot: widget.store,
-                    planning: widget.store.planning))),
-            onAlarms: () => navigator.currentState?.push(MaterialPageRoute<void>(
-                builder: (_) => AlarmSettingsHome(store: widget.store.alarms))),
+            onReview: () => navigator.currentState?.push(
+                MaterialPageRoute<void>(
+                    builder: (_) => ReviewHome(
+                        store: widget.store.review,
+                        pilot: widget.store,
+                        planning: widget.store.planning))),
+            onAlarms: () => navigator.currentState?.push(
+                MaterialPageRoute<void>(
+                    builder: (_) => AlarmSettingsHome(
+                        store: widget.store.alarms, zoneId: _currentZoneId))),
             onBackup: () =>
                 navigator.currentState?.push(MaterialPageRoute<void>(
                     builder: (_) => BackupHome(
@@ -297,11 +333,7 @@ class _TimeManagementAppState extends State<TimeManagementApp>
                           _prompted.clear();
                           await widget.cues.refresh();
                         }))),
-            onCheckIn: () => navigator.currentState?.push(MaterialPageRoute<void>(
-                builder: (_) => ConfigurableCheckInHome(
-                    store: widget.store.alarms,
-                    pilot: widget.store,
-                    hasDeviation: _hasDeviation))),
+            onCheckIn: _openCheckIn,
             onVoice: () {
               final context = navigator.currentState?.overlay?.context;
               if (context == null) return;
@@ -315,12 +347,7 @@ class _TimeManagementAppState extends State<TimeManagementApp>
                       preferences: widget.store.voicePreferences,
                       zoneId: _currentZoneId,
                       hasDeviation: _hasDeviation,
-                      onFinishByHand: () => navigator.currentState?.push(
-                          MaterialPageRoute<void>(
-                              builder: (_) => ConfigurableCheckInHome(
-                                  store: widget.store.alarms,
-                                  pilot: widget.store,
-                                  hasDeviation: _hasDeviation)))));
+                      onFinishByHand: _openCheckIn));
             }),
       );
 }
