@@ -1,0 +1,117 @@
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withReader("UTF-8") { reader ->
+        localProperties.load(reader)
+    }
+}
+
+def flutterVersionCode = localProperties.getProperty("flutter.versionCode")
+if (flutterVersionCode == null) {
+    flutterVersionCode = "1"
+}
+
+def flutterVersionName = localProperties.getProperty("flutter.versionName")
+if (flutterVersionName == null) {
+    flutterVersionName = "1.0"
+}
+
+// Local signing credentials belong in android/key.properties, never in Git.
+def releaseProperties = new Properties()
+def releasePropertiesFile = rootProject.file("key.properties")
+if (releasePropertiesFile.exists()) {
+    releasePropertiesFile.withInputStream { releaseProperties.load(it) }
+}
+def releaseStoreFile = System.getenv("TMS_KEYSTORE_FILE") ?: releaseProperties.getProperty("storeFile")
+def releaseStorePassword = System.getenv("TMS_STORE_PASSWORD") ?: releaseProperties.getProperty("storePassword")
+def releaseKeyAlias = System.getenv("TMS_KEY_ALIAS") ?: releaseProperties.getProperty("keyAlias")
+def releaseKeyPassword = System.getenv("TMS_KEY_PASSWORD") ?: releaseProperties.getProperty("keyPassword")
+def releaseSigningAvailable = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword].every { it }
+def q04Benchmark = System.getenv("TMS_Q04_BENCHMARK") == "1"
+def flutterTarget = (project.findProperty("target") ?: "").toString().replace('\\', '/')
+if (flutterTarget.endsWith("integration_test/q04_device_save_test.dart") && !q04Benchmark) {
+    throw new GradleException("Run Q04 with scripts/q04-device-test.ps1 to protect the normal preview package.")
+}
+
+android {
+    namespace = "com.devdavinci.time_management_system"
+    compileSdk = 35
+    ndkVersion = flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+
+    defaultConfig {
+        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        applicationId = "com.devdavinci.time_management_system"
+        // You can update the following values to match your application needs.
+        // For more information, see: https://docs.flutter.dev/deployment/android#reviewing-the-gradle-build-configuration.
+        minSdk = 26
+        targetSdk = 35
+        versionCode = flutterVersionCode.toInteger()
+        versionName = flutterVersionName
+    }
+
+    signingConfigs {
+        if (releaseSigningAvailable) {
+            release {
+                storeFile = file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+        }
+        release {
+            if (releaseSigningAvailable) {
+                signingConfig = signingConfigs.release
+            }
+        }
+    }
+
+    // The opt-in test flavor has a separate APK output and installation ID.
+    // Leave the existing preview and release build entrypoints untouched.
+    if (q04Benchmark) {
+        flavorDimensions += "deviceTest"
+        productFlavors {
+            benchmark {
+                dimension = "deviceTest"
+                applicationIdSuffix = ".benchmark"
+            }
+        }
+    }
+}
+
+if (q04Benchmark) {
+    androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) { variant ->
+        variant.enable = false
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def signingTasks = ["assembleRelease", "bundleRelease", "packageRelease", "signReleaseBundle"]
+    if (graph.allTasks.any { it.project == project && signingTasks.contains(it.name) }) {
+        if (!releaseSigningAvailable || !file(releaseStoreFile).isFile()) {
+            throw new GradleException("Release signing requires a valid keystore and all four signing settings.")
+        }
+    }
+}
+
+flutter {
+    source = "../.."
+}

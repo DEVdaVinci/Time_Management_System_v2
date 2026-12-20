@@ -1,0 +1,136 @@
+name: Android signed release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-signed-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && vars.ENABLE_ANDROID_RELEASE == 'true'
+    runs-on: ubuntu-24.04
+    environment: android-release
+    timeout-minutes: 90
+    outputs:
+      version_code: ${{ steps.version.outputs.code }}
+    steps:
+      - name: Checkout owner-promoted revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Confirm release is current and assign build number
+        id: version
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION_CODE_BASE: ${{ vars.ANDROID_VERSION_CODE_BASE || '100000' }}
+        run: |
+          set -euo pipefail
+          current="$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/git/ref/heads/main" | jq -r .object.sha)"
+          test "$current" = "$GITHUB_SHA" || { echo 'Main has moved; dispatch a release for its current revision.'; exit 1; }
+          [[ "$VERSION_CODE_BASE" =~ ^(0|[1-9][0-9]*)$ ]]
+          test "${#VERSION_CODE_BASE}" -le 10
+          test "$VERSION_CODE_BASE" -le 2100000000
+          test "$GITHUB_RUN_ATTEMPT" -lt 100
+          version_code=$((VERSION_CODE_BASE + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          test "$version_code" -gt 0 && test "$version_code" -le 2100000000
+          printf 'code=%s\n' "$version_code" >> "$GITHUB_OUTPUT"
+      - name: Build pinned Android toolchain
+        run: docker build --platform linux/amd64 --tag tms-android:release .
+      - name: Verify and build signed APK and AAB
+        env:
+          TMS_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          TMS_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          TMS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          TMS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          : "${TMS_KEYSTORE_BASE64:?Configure ANDROID_KEYSTORE_BASE64 in android-release}"
+          : "${TMS_STORE_PASSWORD:?Configure ANDROID_STORE_PASSWORD in android-release}"
+          : "${TMS_KEY_ALIAS:?Configure ANDROID_KEY_ALIAS in android-release}"
+          : "${TMS_KEY_PASSWORD:?Configure ANDROID_KEY_PASSWORD in android-release}"
+          umask 077
+          signing_dir="$(mktemp -d "${RUNNER_TEMP}/tms-signing.XXXXXX")"
+          trap 'rm -f "$signing_dir/release.jks"; rmdir "$signing_dir"' EXIT
+          printf '%s' "$TMS_KEYSTORE_BASE64" | base64 --decode > "$signing_dir/release.jks"
+          builder_image="$(docker image inspect --format '{{.Id}}' tms-android:release)"
+          docker run --rm --platform linux/amd64 \
+            -e TMS_STORE_PASSWORD -e TMS_KEY_ALIAS -e TMS_KEY_PASSWORD -e ANDROID_VERSION_CODE \
+            -e TMS_KEYSTORE_FILE=/run/tms-signing/release.jks \
+            -e "BUILD_REVISION=${GITHUB_SHA}" -e "BUILDER_IMAGE=${builder_image}" \
+            --mount "type=bind,source=${signing_dir},target=/run/tms-signing,readonly" \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/workspace" \
+            tms-android:release release-android
+      - name: Stage signed APK and App Bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-signed-${{ steps.version.outputs.code }}-${{ github.sha }}
+          path: release-artifacts/
+          retention-days: 90
+          if-no-files-found: error
+      - name: Authenticate for the internal Play track
+        if: vars.ENABLE_PLAY_INTERNAL == 'true'
+        id: play_auth
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          credentials_json: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          service_account: ${{ vars.PLAY_SERVICE_ACCOUNT_EMAIL }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Publish only to the internal Play track
+        if: vars.ENABLE_PLAY_INTERNAL == 'true'
+        env:
+          ENABLE_PLAY_INTERNAL: ${{ vars.ENABLE_PLAY_INTERNAL }}
+          PLAY_ACCESS_TOKEN: ${{ steps.play_auth.outputs.access_token }}
+          PLAY_PACKAGE_NAME: ${{ vars.PLAY_PACKAGE_NAME }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          (cd release-artifacts && sha256sum --check SHA256SUMS)
+          python3 scripts/publish-play-internal.py
+  github-release:
+    if: github.ref == 'refs/heads/main' && vars.ENABLE_GITHUB_RELEASE == 'true'
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ANDROID_VERSION_CODE: ${{ needs.release.outputs.version_code }}
+    steps:
+      - name: Download verified release artifact
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "android-signed-${ANDROID_VERSION_CODE}-${GITHUB_SHA}" --dir release-artifacts
+          (cd release-artifacts && sha256sum --check SHA256SUMS)
+          grep -Fx "revision=${GITHUB_SHA}" release-artifacts/build-info.txt
+          grep -Fx "version_code=${ANDROID_VERSION_CODE}" release-artifacts/build-info.txt
+          grep ' tms-arm64.apk$' release-artifacts/SHA256SUMS > release-artifacts/APK-SHA256SUMS
+      - name: Publish signed Android update
+        run: |
+          set -euo pipefail
+          current="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
+          test "$current" = "$GITHUB_SHA" || { echo 'Main has moved; dispatch the current revision.'; exit 1; }
+          version_name="$(sed -n 's/^version_name=//p' release-artifacts/build-info.txt)"
+          [[ "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "${version_name##*.}" = "$ANDROID_VERSION_CODE"
+          tag="v${version_name}"
+          latest="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft == false) | .tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) | split(".") | last | tonumber] | max // 0')"
+          test "$ANDROID_VERSION_CODE" -gt "$latest" || { echo 'An equal or newer Android release already exists.'; exit 1; }
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "Time Management ${version_name}" --notes "Verified Android update for ${GITHUB_SHA}." \
+            release-artifacts/tms-arm64.apk release-artifacts/APK-SHA256SUMS release-artifacts/build-info.txt
