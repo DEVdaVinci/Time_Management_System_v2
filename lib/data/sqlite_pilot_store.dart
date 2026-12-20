@@ -10,6 +10,8 @@ import 'review_store.dart';
 import 'voice_preferences_store.dart';
 import 'backup_store.dart';
 import 'appearance_store.dart';
+import 'tracking_store.dart';
+import 'organization_store.dart';
 
 class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   SQLitePilotStore._(this._db);
@@ -18,6 +20,11 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   late final review = ReviewStore.on(_db);
   late final voicePreferences = VoicePreferencesStore.on(_db);
   late final appearance = AppearanceStore.on(_db);
+  late final tracking = TrackingStore.on(_db,
+      onChanged: () => _updates.add(null),
+      onLogCommitted: (id) => _logUpdates.add(id));
+  late final organization =
+      OrganizationStore.on(_db, onChanged: () => _updates.add(null));
   late final backup = BackupStore.on(_db, onRestored: () {
     _updates.add(null);
     _logUpdates.add(null);
@@ -38,7 +45,7 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   static Future<SQLitePilotStore> open({String? path}) async {
     final db = await openDatabase(
       path ?? '${await getDatabasesPath()}/pilot.sqlite',
-      version: 7,
+      version: 8,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, _) async {
         for (final statement in _schema) {
@@ -50,6 +57,8 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
         await AlarmSettingsStore.createSchema(db);
         await VoicePreferencesStore.createSchema(db);
         await AppearanceStore.createSchema(db);
+        await TrackingStore.createSchema(db);
+        await OrganizationStore.createSchema(db);
       },
       onUpgrade: (db, oldVersion, _) async {
         if (oldVersion < 2) await PlanningStore.createSchema(db);
@@ -71,6 +80,13 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
           await db.execute('ALTER TABLE blocks ADD COLUMN zoneId TEXT');
         }
         if (oldVersion < 7) await AppearanceStore.createSchema(db);
+        if (oldVersion < 8) {
+          await db.execute(
+              'ALTER TABLE logs ADD COLUMN definitionId TEXT REFERENCES work_definitions(id) CHECK(taskId IS NULL OR definitionId IS NULL)');
+          await TrackingStore.createSchema(db);
+          await OrganizationStore.createSchema(db);
+          await OrganizationStore.migrateLegacyTasks(db);
+        }
       },
     );
     return SQLitePilotStore._(db);
@@ -105,7 +121,8 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
     '''CREATE TABLE logs (id TEXT PRIMARY KEY, taskId TEXT REFERENCES tasks(id),
       title TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
       notes TEXT NOT NULL, context TEXT NOT NULL, latestStart INTEGER, latestEnd INTEGER,
-      fixedDurationSeconds INTEGER, sessionId TEXT REFERENCES sessions(id))''',
+      fixedDurationSeconds INTEGER, sessionId TEXT REFERENCES sessions(id),
+      definitionId TEXT REFERENCES work_definitions(id), CHECK(taskId IS NULL OR definitionId IS NULL))''',
     '''CREATE TABLE checkins (id TEXT PRIMARY KEY, createdAt INTEGER NOT NULL,
       activity TEXT NOT NULL, next TEXT NOT NULL, notes TEXT NOT NULL,
       physicalEnergy INTEGER, mentalEnergy INTEGER, stress INTEGER, submitted INTEGER NOT NULL)''',
@@ -258,8 +275,12 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
       _list('reminders', 'dueAt', PilotReminder.fromRow);
 
   @override
-  Future<void> saveTask(PilotTask item) =>
-      _write((db) => _upsert(db, 'tasks', _taskRow(item)));
+  Future<void> saveTask(PilotTask item) => _write((db) async {
+        await _upsert(db, 'tasks', _taskRow(item));
+        if (item.category.trim().isNotEmpty || item.tags.isNotEmpty) {
+          await OrganizationStore.migrateLegacyTasks(db, taskId: item.id);
+        }
+      });
   @override
   Future<void> saveCapture(PilotCapture item) {
     _title(item.title);
@@ -278,6 +299,9 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
           throw StateError('Capture has already been converted.');
         }
         await _upsert(db, 'tasks', _taskRow(task));
+        if (task.category.trim().isNotEmpty || task.tags.isNotEmpty) {
+          await OrganizationStore.migrateLegacyTasks(db, taskId: task.id);
+        }
         await db.update('captures', {'taskId': task.id},
             where: 'id = ?', whereArgs: [captureId]);
       });
@@ -310,7 +334,21 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
         latestStart: item.latestStart,
         latestEnd: item.latestEnd,
         fixedSeconds: item.fixedDurationSeconds);
-    await _write((db) => _upsert(db, 'logs', item.toRow()));
+    await _write((db) async {
+      if (item.taskId != null && item.definitionId != null) {
+        throw ArgumentError(
+            'Choose a task or a reusable definition, not both.');
+      }
+      if ((await db.query('current_activities',
+              columns: ['id'], where: 'id=?', whereArgs: [item.id]))
+          .isNotEmpty) {
+        throw StateError(
+            'End the current activity before editing its finalized log.');
+      }
+      // Explicitly clear the optional reference when a provisional log is unlinked.
+      await _upsert(
+          db, 'logs', item.toRow()..['definitionId'] = item.definitionId);
+    });
     _logUpdates.add(item.id);
   }
 

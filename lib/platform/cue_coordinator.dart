@@ -1,15 +1,17 @@
 import 'dart:async';
 import '../data/alarm_settings_store.dart';
+import '../data/tracking_store.dart';
 import '../domain/alarm_settings.dart';
 import '../domain/pilot_store.dart';
 import 'device.dart';
 
 /// Reconcile Android requests whenever a saved plan or session changes.
 class CueCoordinator {
-  CueCoordinator(this.store, this.device, {this.alarms});
+  CueCoordinator(this.store, this.device, {this.alarms, this.tracking});
   final PilotStore store;
   final DeviceServices device;
   final AlarmSettingsStore? alarms;
+  final TrackingStore? tracking;
   StreamSubscription<void>? _subscription;
   Future<void> _tail = Future.value();
   final Set<int> _scheduled = {};
@@ -43,6 +45,53 @@ class CueCoordinator {
           } else if (at.isAfter(now)) {
             desired[_id(reminder.id)] =
                 (at, reminder.title, 'default', false, 1, null, false);
+          }
+        }
+        final trackingStore = tracking;
+        if (trackingStore != null) {
+          final preferences = await trackingStore.preferences();
+          final sleep = await trackingStore.sleepSessions();
+          if (preferences.reminderEnabled &&
+              !sleep.any((session) => session.isActive)) {
+            final waking = await trackingStore.wakingDays(through: now);
+            final dayStart =
+                preferences.dayMode.name == 'waking' && waking.isNotEmpty
+                    ? waking.last.start
+                    : DateTime(now.year, now.month, now.day);
+            final source = store;
+            final logs = source is DayLogQuery
+                ? await (source as DayLogQuery).logsForPeriod(
+                    dayStart, now.add(const Duration(seconds: 1)))
+                : await source.logs();
+            final pending = <String, DateTime>{
+              for (final log in logs.where((log) =>
+                  log.taskId == null &&
+                  log.definitionId == null &&
+                  !log.end.isBefore(dayStart) &&
+                  !log.end.isAfter(now)))
+                log.id: log.end,
+              for (final item in await trackingStore.currentActivities())
+                if (item.provisional) item.id: item.startedAt,
+            };
+            final tomorrow = DateTime(now.year, now.month, now.day + 1);
+            for (final entry in pending.entries) {
+              for (final delay in [15, 30, 60]) {
+                final at = entry.value.add(Duration(minutes: delay));
+                if (at.isAfter(now) &&
+                    (preferences.dayMode.name == 'waking' ||
+                        at.isBefore(tomorrow))) {
+                  desired[_id('provisional:${entry.key}:$delay')] = (
+                    at,
+                    'Review your unlinked activity in the Daily Activity Log.',
+                    'default',
+                    false,
+                    1,
+                    null,
+                    false
+                  );
+                }
+              }
+            }
           }
         }
         final sessions = await store.sessions();

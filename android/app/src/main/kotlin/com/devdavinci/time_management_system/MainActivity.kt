@@ -27,6 +27,7 @@ class MainActivity : FlutterActivity() {
     private var speechId = 0
     private var backupResult: MethodChannel.Result? = null
     private var backupJson: String? = null
+    private var exportBytes: ByteArray? = null
     private var deviceChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -125,6 +126,27 @@ class MainActivity : FlutterActivity() {
                         result.error("BACKUP", "File picker unavailable", null)
                     }
                 }
+                "writeExport" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val mime = call.argument<String>("mimeType")
+                    if (bytes == null || bytes.size > 32 * 1024 * 1024 || mime !in listOf("text/csv", "image/png")) {
+                        result.error("EXPORT", "Invalid export file", null)
+                    } else {
+                        exportBytes = bytes
+                        backupResult = result
+                        try {
+                            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = mime
+                                putExtra(Intent.EXTRA_TITLE, call.argument<String>("suggestedName") ?: "tms-export")
+                            }, 41)
+                        } catch (error: Exception) {
+                            exportBytes = null
+                            backupResult = null
+                            result.error("EXPORT", "File picker unavailable", null)
+                        }
+                    }
+                }
                 "readBackup" -> {
                     backupResult = result
                     try {
@@ -157,6 +179,8 @@ class MainActivity : FlutterActivity() {
         backupResult = null
         val payload = backupJson
         backupJson = null
+        val exported = exportBytes
+        exportBytes = null
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) {
             result.success(if (requestCode == 41) false else null)
@@ -165,7 +189,7 @@ class MainActivity : FlutterActivity() {
         Thread {
             try {
                 val value: Any = if (requestCode == 41) {
-                    val bytes = payload?.toByteArray(Charsets.UTF_8) ?: error("Backup data unavailable")
+                    val bytes = exported ?: payload?.toByteArray(Charsets.UTF_8) ?: error("File data unavailable")
                     require(bytes.size <= 32 * 1024 * 1024)
                     contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
                         ?: error("Could not open backup destination")

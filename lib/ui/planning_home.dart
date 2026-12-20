@@ -2,21 +2,66 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../data/planning_store.dart';
 import '../data/template_store.dart';
+import '../data/organization_store.dart';
+import 'object_selector.dart';
+import 'organization_home.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/planning.dart';
 import '../domain/templates.dart';
 
+Future<SelectableObject?> createWorkDefinition(
+  BuildContext context, {
+  required PlanningStore store,
+  required PilotStore pilot,
+  OrganizationStore? organization,
+  required WorkKind kind,
+}) =>
+    Navigator.push<SelectableObject>(
+        context,
+        MaterialPageRoute(
+            builder: (_) => PlanningHome(
+                store: store,
+                pilot: pilot,
+                organization: organization,
+                initialKind: kind)));
+
+Future<SelectableObject?> createGoal(
+  BuildContext context, {
+  required PlanningStore store,
+  required PilotStore pilot,
+  OrganizationStore? organization,
+}) =>
+    Navigator.push<SelectableObject>(
+        context,
+        MaterialPageRoute(
+            builder: (_) => PlanningHome(
+                store: store,
+                pilot: pilot,
+                organization: organization,
+                initialGoal: true)));
+
 class PlanningHome extends StatefulWidget {
   const PlanningHome(
-      {super.key, required this.store, required this.pilot, this.templates});
+      {super.key,
+      required this.store,
+      required this.pilot,
+      this.templates,
+      this.organization,
+      this.initialKind,
+      this.initialGoal = false});
   final PlanningStore store;
   final PilotStore pilot;
   final TemplateStore? templates;
+  final OrganizationStore? organization;
+  final WorkKind? initialKind;
+  final bool initialGoal;
   @override
   State<PlanningHome> createState() => _PlanningHomeState();
 }
 
 class _PlanningHomeState extends State<PlanningHome> {
+  OrganizationSnapshot organization = const OrganizationSnapshot();
+  bool _openedInitialEditor = false;
   List<WorkDefinition> definitions = [];
   List<Goal> goals = [];
   List<LifePeriod> periods = [];
@@ -53,6 +98,8 @@ class _PlanningHomeState extends State<PlanningHome> {
       final nextTasks = await widget.pilot.tasks();
       final nextRoutines =
           await widget.templates?.templates() ?? <RoutineTemplate>[];
+      final nextOrganization =
+          await widget.organization?.snapshot() ?? const OrganizationSnapshot();
       if (!mounted || generation != _generation) return;
       setState(() {
         definitions = nextDefinitions;
@@ -61,9 +108,23 @@ class _PlanningHomeState extends State<PlanningHome> {
         focusLists = nextFocus;
         tasks = nextTasks;
         routines = nextRoutines;
+        organization = nextOrganization;
         _loading = false;
         _error = null;
       });
+      if (widget.initialKind != null && !_openedInitialEditor) {
+        _openedInitialEditor = true;
+        final item = await _editDefinition(null, widget.initialKind);
+        if (mounted) {
+          Navigator.pop(context, item == null ? null : _selectable(item));
+        }
+      } else if (widget.initialGoal && !_openedInitialEditor) {
+        _openedInitialEditor = true;
+        final item = await _editGoal();
+        if (mounted) {
+          Navigator.pop(context, item == null ? null : _selectableGoal(item));
+        }
+      }
     } catch (error) {
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -203,10 +264,53 @@ class _PlanningHomeState extends State<PlanningHome> {
   String _date(DateTime date) =>
       MaterialLocalizations.of(context).formatCompactDate(date);
 
-  Future<void> _editDefinition([WorkDefinition? original]) async {
+  SelectableObject _selectable(WorkDefinition item) => SelectableObject(
+      ref: ObjectRef(
+          item.kind == WorkKind.action
+              ? OrganizationKind.action
+              : OrganizationKind.activity,
+          item.id),
+      title: item.title,
+      subtitle: item.description);
+
+  Future<List<ObjectRef>?> _selectDefinitions({
+    required Iterable<WorkDefinition> options,
+    required Set<OrganizationKind> kinds,
+    Set<ObjectRef> selected = const {},
+    required String title,
+    bool multiple = true,
+  }) async {
+    return showObjectSelector(context,
+        objects: options.map(_selectable).toList(),
+        organization: organization,
+        allowedKinds: kinds,
+        selected: selected,
+        title: title,
+        multiple: multiple, onCreate: (kind) async {
+      final created = await _editDefinition(
+          null,
+          kind == OrganizationKind.action
+              ? WorkKind.action
+              : WorkKind.activity);
+      if (created == null) return null;
+      if (mounted) await _refresh();
+      return _selectable(created);
+    });
+  }
+
+  Future<WorkDefinition?> _editDefinition(
+      [WorkDefinition? original, WorkKind? initialKind]) async {
     final title = TextEditingController(text: original?.title);
     final description = TextEditingController(text: original?.description);
-    var kind = original?.kind ?? WorkKind.action;
+    var kind = original?.kind ?? initialKind ?? WorkKind.action;
+    final id = original?.id ?? newId();
+    ObjectRef ref() => ObjectRef(
+        kind == WorkKind.action
+            ? OrganizationKind.action
+            : OrganizationKind.activity,
+        id);
+    var assignment = organization.assignmentFor(ref());
+    WorkDefinition? result;
     var archived = original?.archived ?? false;
     final components = [...?original?.components];
     final alternatives = [...?original?.alternatives];
@@ -221,10 +325,17 @@ class _PlanningHomeState extends State<PlanningHome> {
             items: WorkKind.values
                 .map((k) => DropdownMenuItem(value: k, child: Text(k.name)))
                 .toList(),
-            onChanged: (value) => update(() {
-                  kind = value!;
-                  alternatives.clear();
-                })),
+            onChanged: initialKind != null || original != null
+                ? null
+                : (value) => update(() {
+                      kind = value!;
+                      alternatives.clear();
+                    })),
+        if (widget.organization != null)
+          OrganizationFields(
+              snapshot: organization,
+              value: assignment,
+              onChanged: (v) => update(() => assignment = v)),
         SwitchListTile(
             title: const Text('Archived'),
             value: archived,
@@ -248,44 +359,103 @@ class _PlanningHomeState extends State<PlanningHome> {
                   tooltip: 'Remove',
                   icon: const Icon(Icons.close),
                   onPressed: () => update(() => components.removeAt(i)))),
-        _addChoice(
-            'Add component',
-            definitions
-                .where((d) =>
-                    !d.archived &&
-                    d.id != original?.id &&
-                    (kind == WorkKind.activity || d.kind == WorkKind.action))
-                .map((d) => (d.id, d.title))
-                .toList(),
-            (id) => update(() {
-                  alternatives.clear();
-                  components.add(WorkComponent(childId: id));
-                })),
-        if (kind == WorkKind.action && components.isEmpty) ...[
-          const Text('Eligible alternatives'),
-          _choices(
+        if (widget.organization != null)
+          OutlinedButton.icon(
+              icon: const Icon(Icons.add),
+              label: const Text('Add component'),
+              onPressed: () async {
+                final chosen = await _selectDefinitions(
+                    options: definitions.where((d) =>
+                        !d.archived &&
+                        d.id != id &&
+                        !components.any((c) => c.childId == d.id)),
+                    kinds: {
+                      OrganizationKind.action,
+                      if (kind == WorkKind.activity) OrganizationKind.activity
+                    },
+                    title: 'Select components');
+                if (chosen != null && mounted) {
+                  update(() {
+                    alternatives.clear();
+                    components.addAll(
+                        chosen.map((ref) => WorkComponent(childId: ref.id)));
+                  });
+                }
+              })
+        else
+          _addChoice(
+              'Add component',
               definitions
                   .where((d) =>
+                      !d.archived &&
                       d.id != original?.id &&
-                      d.kind == WorkKind.action &&
-                      d.alternatives.isEmpty &&
-                      !d.archived)
-                  .map((d) => (d.id, d.title)),
-              alternatives,
-              update),
+                      (kind == WorkKind.activity || d.kind == WorkKind.action))
+                  .map((d) => (d.id, d.title))
+                  .toList(),
+              (id) => update(() {
+                    alternatives.clear();
+                    components.add(WorkComponent(childId: id));
+                  })),
+        if (kind == WorkKind.action && components.isEmpty) ...[
+          const Text('Eligible alternatives'),
+          if (widget.organization != null)
+            OutlinedButton(
+                onPressed: () async {
+                  final chosen = await _selectDefinitions(
+                      options: definitions.where((d) =>
+                          d.id != id &&
+                          d.kind == WorkKind.action &&
+                          d.alternatives.isEmpty &&
+                          !d.archived),
+                      kinds: {OrganizationKind.action},
+                      selected: alternatives
+                          .map((id) => ObjectRef(OrganizationKind.action, id))
+                          .toSet(),
+                      title: 'Select eligible alternatives');
+                  if (chosen != null && mounted) {
+                    update(() {
+                      alternatives
+                        ..clear()
+                        ..addAll(chosen.map((ref) => ref.id));
+                    });
+                  }
+                },
+                child: Text(alternatives.isEmpty
+                    ? 'Select alternatives'
+                    : alternatives.map(_definitionName).join(', ')))
+          else
+            _choices(
+                definitions
+                    .where((d) =>
+                        d.id != original?.id &&
+                        d.kind == WorkKind.action &&
+                        d.alternatives.isEmpty &&
+                        !d.archived)
+                    .map((d) => (d.id, d.title)),
+                alternatives,
+                update),
         ],
       ],
-      save: () => widget.store.saveDefinition(WorkDefinition(
-          id: original?.id ?? newId(),
-          title: title.text.trim(),
-          description: description.text.trim(),
-          kind: kind,
-          archived: archived,
-          components: components,
-          alternatives: alternatives)),
+      save: () async {
+        final item = WorkDefinition(
+            id: id,
+            title: title.text.trim(),
+            description: description.text.trim(),
+            kind: kind,
+            archived: archived,
+            components: components,
+            alternatives: alternatives);
+        await widget.store.saveDefinition(item);
+        await widget.organization?.saveAssignment(OrganizationAssignment(
+            ref: ref(),
+            categoryId: assignment.categoryId,
+            tagIds: assignment.tagIds));
+        result = item;
+      },
     );
     title.dispose();
     description.dispose();
+    return result;
   }
 
   String _definitionName(String id) =>
@@ -327,15 +497,44 @@ class _PlanningHomeState extends State<PlanningHome> {
         fields: (update) => [
               _text(title, 'Task title'),
               const Text('Activities and direct Actions'),
-              _choices(
-                  definitions.where((item) => !item.archived).map(
-                      (item) => (item.id, '${item.title} · ${item.kind.name}')),
-                  selectedRoots,
-                  update),
+              if (widget.organization != null)
+                OutlinedButton(
+                    onPressed: () async {
+                      final chosen = await _selectDefinitions(
+                          options: definitions.where((d) => !d.archived),
+                          kinds: {
+                            OrganizationKind.action,
+                            OrganizationKind.activity
+                          },
+                          selected: selectedRoots
+                              .map((id) => _selectable(map[id]!).ref)
+                              .toSet(),
+                          title: 'Select activities and direct actions');
+                      if (chosen != null && mounted) {
+                        update(() {
+                          for (final d in definitions) {
+                            map[d.id] = d;
+                          }
+                          selectedRoots
+                            ..clear()
+                            ..addAll(chosen.map((r) => r.id));
+                        });
+                      }
+                    },
+                    child: Text(selectedRoots.isEmpty
+                        ? 'Select definitions'
+                        : selectedRoots.map(_definitionName).join(', ')))
+              else
+                _choices(
+                    definitions.where((item) => !item.archived).map((item) =>
+                        (item.id, '${item.title} · ${item.kind.name}')),
+                    selectedRoots,
+                    update),
               for (final slot in needed())
                 DropdownButtonFormField<String>(
                     value: selections[slot.id],
-                    decoration: InputDecoration(labelText: slot.title),
+                    decoration: InputDecoration(
+                        labelText: 'Alternative for ${slot.title}'),
                     items: slot.alternatives
                         .where((id) => map[id]?.archived == false)
                         .map((id) => DropdownMenuItem(
@@ -359,7 +558,12 @@ class _PlanningHomeState extends State<PlanningHome> {
     title.dispose();
   }
 
-  Future<void> _editGoal([Goal? original]) async {
+  SelectableObject _selectableGoal(Goal goal) => SelectableObject(
+      ref: ObjectRef(OrganizationKind.goal, goal.id),
+      title: goal.title,
+      subtitle: goal.description);
+
+  Future<Goal?> _editGoal([Goal? original]) async {
     final title = TextEditingController(text: original?.title);
     final description = TextEditingController(text: original?.description);
     final parents = [...?original?.parentIds];
@@ -368,11 +572,20 @@ class _PlanningHomeState extends State<PlanningHome> {
     var milestone = original?.milestone ?? false;
     var completed = original?.completed ?? false;
     var target = original?.targetAt;
+    final id = original?.id ?? newId();
+    var assignment =
+        organization.assignmentFor(ObjectRef(OrganizationKind.goal, id));
+    Goal? result;
     await _editor(
         heading: original == null ? 'New goal' : 'Edit goal',
         fields: (update) => [
               _text(title, 'Title'),
               _text(description, 'Purpose or description'),
+              if (widget.organization != null)
+                OrganizationFields(
+                    snapshot: organization,
+                    value: assignment,
+                    onChanged: (v) => update(() => assignment = v)),
               SwitchListTile(
                   title: const Text('Milestone'),
                   value: milestone,
@@ -394,14 +607,80 @@ class _PlanningHomeState extends State<PlanningHome> {
                     if (picked != null) update(() => target = picked);
                   }),
               const Text('Parent goals'),
-              _choices(
-                  goals
-                      .where((g) => g.id != original?.id)
-                      .map((g) => (g.id, g.title)),
-                  parents,
-                  update),
+              if (widget.organization != null)
+                OutlinedButton(
+                    onPressed: () async {
+                      final chosen = await showObjectSelector(context,
+                          objects: goals
+                              .where((g) => g.id != id)
+                              .map(_selectableGoal)
+                              .toList(),
+                          organization: organization,
+                          title: 'Select parent goals',
+                          allowedKinds: {OrganizationKind.goal},
+                          selected: parents
+                              .map((id) => ObjectRef(OrganizationKind.goal, id))
+                              .toSet(), onCreate: (_) async {
+                        final goal = await _editGoal();
+                        if (goal == null) return null;
+                        if (mounted) await _refresh();
+                        return _selectableGoal(goal);
+                      });
+                      if (chosen != null && mounted) {
+                        update(() {
+                          parents
+                            ..clear()
+                            ..addAll(chosen.map((ref) => ref.id));
+                        });
+                      }
+                    },
+                    child: Text(parents.isEmpty
+                        ? 'Select parent goals'
+                        : goals
+                            .where((g) => parents.contains(g.id))
+                            .map((g) => g.title)
+                            .join(', ')))
+              else
+                _choices(
+                    goals
+                        .where((g) => g.id != original?.id)
+                        .map((g) => (g.id, g.title)),
+                    parents,
+                    update),
               const Text('Contributing tasks'),
-              _choices(tasks.map((t) => (t.id, t.title)), linkedTasks, update),
+              if (widget.organization != null)
+                OutlinedButton(
+                    onPressed: () async {
+                      final chosen = await showObjectSelector(context,
+                          objects: tasks
+                              .map((t) => SelectableObject(
+                                  ref: ObjectRef(OrganizationKind.task, t.id),
+                                  title: t.title,
+                                  subtitle: t.description))
+                              .toList(),
+                          organization: organization,
+                          title: 'Select contributing tasks',
+                          allowedKinds: {OrganizationKind.task},
+                          selected: linkedTasks
+                              .map((id) => ObjectRef(OrganizationKind.task, id))
+                              .toSet());
+                      if (chosen != null && mounted) {
+                        update(() {
+                          linkedTasks
+                            ..clear()
+                            ..addAll(chosen.map((ref) => ref.id));
+                        });
+                      }
+                    },
+                    child: Text(linkedTasks.isEmpty
+                        ? 'Select tasks'
+                        : tasks
+                            .where((t) => linkedTasks.contains(t.id))
+                            .map((t) => t.title)
+                            .join(', ')))
+              else
+                _choices(
+                    tasks.map((t) => (t.id, t.title)), linkedTasks, update),
               const Text('Criteria'),
               for (var i = 0; i < criteria.length; i++)
                 ListTile(
@@ -426,18 +705,24 @@ class _PlanningHomeState extends State<PlanningHome> {
                     if (next != null) update(() => criteria.add(next));
                   }),
             ],
-        save: () => widget.store.saveGoal(Goal(
-            id: original?.id ?? newId(),
-            title: title.text.trim(),
-            description: description.text.trim(),
-            parentIds: parents,
-            taskIds: linkedTasks,
-            milestone: milestone,
-            targetAt: target,
-            criteria: criteria,
-            completed: completed)));
+        save: () async {
+          final item = Goal(
+              id: id,
+              title: title.text.trim(),
+              description: description.text.trim(),
+              parentIds: parents,
+              taskIds: linkedTasks,
+              milestone: milestone,
+              targetAt: target,
+              criteria: criteria,
+              completed: completed);
+          await widget.store.saveGoal(item);
+          await widget.organization?.saveAssignment(assignment);
+          result = item;
+        });
     title.dispose();
     description.dispose();
+    return result;
   }
 
   Future<GoalCriterion?> _criterion(
@@ -809,14 +1094,87 @@ class _PlanningHomeState extends State<PlanningHome> {
                 FocusKind.activity,
                 FocusKind.action
               ].contains(kind))
-                _addChoice(
-                    'Add focus item',
-                    _focusOptions(kind),
-                    (id) => update(() {
-                          final r = FocusRule(kind: kind, ref: id);
-                          if (!items.any((i) => i.key == r.key)) items.add(r);
-                        }))
+                if (widget.organization != null)
+                  OutlinedButton.icon(
+                      icon: const Icon(Icons.add),
+                      label: const Text('Add focus item'),
+                      onPressed: () async {
+                        final chosenKind = kind;
+                        final objectKind =
+                            OrganizationKind.values.byName(chosenKind.name);
+                        final options = _focusOptions(chosenKind).where(
+                            (item) => !items.any((rule) =>
+                                rule.kind == chosenKind &&
+                                rule.ref == item.$1));
+                        final chosen = await showObjectSelector(context,
+                            title: 'Add ${chosenKind.name} focus items',
+                            objects: [
+                              for (final option in options)
+                                SelectableObject(
+                                    ref: ObjectRef(objectKind, option.$1),
+                                    title: option.$2)
+                            ],
+                            organization: organization,
+                            allowedKinds: {objectKind},
+                            onCreate: chosenKind == FocusKind.task
+                                ? null
+                                : (_) async {
+                                    if (chosenKind == FocusKind.goal) {
+                                      final goal = await _editGoal();
+                                      if (goal == null) return null;
+                                      if (mounted) await _refresh();
+                                      return _selectableGoal(goal);
+                                    }
+                                    final item = await _editDefinition(
+                                        null,
+                                        chosenKind == FocusKind.activity
+                                            ? WorkKind.activity
+                                            : WorkKind.action);
+                                    if (item == null) return null;
+                                    if (mounted) await _refresh();
+                                    return _selectable(item);
+                                  });
+                        if (chosen != null && mounted) {
+                          update(() {
+                            for (final ref in chosen) {
+                              final rule =
+                                  FocusRule(kind: chosenKind, ref: ref.id);
+                              if (!items.any((i) => i.key == rule.key)) {
+                                items.add(rule);
+                              }
+                            }
+                          });
+                        }
+                      })
+                else
+                  _addChoice(
+                      'Add focus item',
+                      _focusOptions(kind),
+                      (id) => update(() {
+                            final r = FocusRule(kind: kind, ref: id);
+                            if (!items.any((i) => i.key == r.key)) items.add(r);
+                          }))
               else ...[
+                if (kind == FocusKind.category && widget.organization != null)
+                  OutlinedButton(
+                      onPressed: () async {
+                        final chosen = await showNamedOption(context,
+                            title: 'Select focus category',
+                            options: [
+                              for (final c in organization.categories)
+                                (c.title, organization.categoryPath(c.id))
+                            ]);
+                        if (chosen != null && mounted) {
+                          update(() {
+                            final rule = FocusRule(
+                                kind: FocusKind.category, ref: chosen);
+                            if (!items.any((i) => i.key == rule.key)) {
+                              items.add(rule);
+                            }
+                          });
+                        }
+                      },
+                      child: const Text('Select category')),
                 _text(text, 'Rule content'),
                 OutlinedButton(
                     onPressed: () => update(() {
