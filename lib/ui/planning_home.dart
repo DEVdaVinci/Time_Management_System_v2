@@ -116,9 +116,10 @@ class _PlanningHomeState extends State<PlanningHome> {
                             if (goal.completed) 'Marked complete',
                             ...goal.criteria.map((criterion) {
                               final r = graph.result(criterion);
-                              final unit = criterion.unit.isEmpty
-                                  ? ''
-                                  : ' ${criterion.unit}';
+                              final displayUnit =
+                                  '${criterion.unit}${criterion.measurementMode.unitSuffix}';
+                              final unit =
+                                  displayUnit.isEmpty ? '' : ' $displayUnit';
                               final comparison = switch (criterion.comparison) {
                                 Comparison.atLeast => '≥',
                                 Comparison.atMost => '≤',
@@ -128,7 +129,11 @@ class _PlanningHomeState extends State<PlanningHome> {
                                   CriterionMethod.measurement;
                               return [
                                 criterion.title,
-                                if (measured) 'Observed ${r.value ?? '—'}$unit',
+                                if (measured)
+                                  '${criterion.measurementMode.isRate ? 'Rate' : 'Observed'} ${r.value == null ? '—' : r.value!.toStringAsFixed(2)}$unit',
+                                if (measured &&
+                                    criterion.measurementMode.isRate)
+                                  criterion.measurementMode.label,
                                 if (measured && criterion.target != null)
                                   'Target $comparison ${criterion.target}$unit',
                                 if (r.progress != null)
@@ -463,6 +468,8 @@ class _PlanningHomeState extends State<PlanningHome> {
     var observedAt = DateTime.now();
     var kind = original?.kind ?? CriterionKind.discrete;
     var method = original?.method ?? CriterionMethod.manual;
+    var measurementMode =
+        original?.measurementMode ?? MeasurementMode.latestValue;
     var comparison = original?.comparison ?? Comparison.atLeast;
     var required = original?.required ?? true;
     final taskIds = [...?original?.taskIds], goalIds = [...?original?.goalIds];
@@ -520,9 +527,26 @@ class _PlanningHomeState extends State<PlanningHome> {
                     update),
               ],
               if (method == CriterionMethod.measurement) ...[
-                _number(target, 'Target'),
-                _number(baseline, 'Baseline (optional)'),
-                _text(unit, 'Units'),
+                DropdownButtonFormField<MeasurementMode>(
+                    value: measurementMode,
+                    decoration: const InputDecoration(
+                        labelText: 'Evaluate measurement'),
+                    items: MeasurementMode.values
+                        .map((mode) => DropdownMenuItem(
+                            value: mode, child: Text(mode.label)))
+                        .toList(),
+                    onChanged: (mode) => update(() => measurementMode = mode!)),
+                if (measurementMode.isRate)
+                  Text(
+                      'Signed change over the latest two observations. Threshold and baseline are in ${unit.text}${measurementMode.unitSuffix}. Average month = 30.4375 days, average year = 365.25 days.'),
+                _number(
+                    target, measurementMode.isRate ? 'Target rate' : 'Target'),
+                _number(
+                    baseline,
+                    measurementMode.isRate
+                        ? 'Baseline rate (optional)'
+                        : 'Baseline (optional)'),
+                _text(unit, 'Observation units'),
                 DropdownButtonFormField<Comparison>(
                     value: comparison,
                     decoration: const InputDecoration(labelText: 'Comparison'),
@@ -578,6 +602,7 @@ class _PlanningHomeState extends State<PlanningHome> {
               target: _parse(target.text),
               baseline: _parse(baseline.text),
               unit: unit.text.trim(),
+              measurementMode: measurementMode,
               comparison: comparison,
               taskIds: method == CriterionMethod.count ? taskIds : [],
               goalIds: method == CriterionMethod.count ? goalIds : [],

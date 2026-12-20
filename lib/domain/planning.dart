@@ -157,6 +157,21 @@ enum CriterionMethod { manual, count, measurement }
 
 enum Comparison { atLeast, atMost, equal }
 
+/// Rates use actual elapsed time between observations: a day is 24 hours, a
+/// week is seven days, a month is 365.25/12 days, a year is 365.25 days.
+enum MeasurementMode {
+  latestValue('Latest value', null, ''),
+  perDay('Change per day', 1, '/day'),
+  perWeek('Change per week', 7, '/week'),
+  perMonth('Change per average month', 365.25 / 12, '/month'),
+  perYear('Change per average year', 365.25, '/year');
+
+  const MeasurementMode(this.label, this.elapsedDays, this.unitSuffix);
+  final String label, unitSuffix;
+  final double? elapsedDays;
+  bool get isRate => elapsedDays != null;
+}
+
 class Measurement {
   const Measurement({required this.at, required this.value, this.note = ''});
   final DateTime at;
@@ -179,6 +194,7 @@ class GoalCriterion {
       this.manualProgress,
       this.target,
       this.unit = '',
+      this.measurementMode = MeasurementMode.latestValue,
       this.comparison = Comparison.atLeast,
       this.baseline,
       this.taskIds = const [],
@@ -190,6 +206,7 @@ class GoalCriterion {
   final bool required;
   final double? manualProgress, target, baseline;
   final Comparison comparison;
+  final MeasurementMode measurementMode;
   final List<String> taskIds, goalIds;
   final List<Measurement> observations;
   Row toRow() => {
@@ -201,6 +218,7 @@ class GoalCriterion {
         'manualProgress': manualProgress,
         'target': target,
         'unit': unit,
+        'measurementMode': measurementMode.name,
         'comparison': comparison.name,
         'baseline': baseline,
         'taskIds': taskIds,
@@ -216,6 +234,9 @@ class GoalCriterion {
       manualProgress: (r['manualProgress'] as num?)?.toDouble(),
       target: (r['target'] as num?)?.toDouble(),
       unit: r['unit'] as String,
+      measurementMode: r['measurementMode'] == null
+          ? MeasurementMode.latestValue
+          : MeasurementMode.values.byName(r['measurementMode'] as String),
       comparison: Comparison.values.byName(r['comparison'] as String),
       baseline: (r['baseline'] as num?)?.toDouble(),
       taskIds: strings(r['taskIds']),
@@ -335,10 +356,22 @@ class GoalGraph {
         final measurements = [...criterion.observations]
           ..sort((a, b) => a.at.compareTo(b.at));
         final target = criterion.target;
-        if (target == null || measurements.isEmpty) {
+        if (measurements.isEmpty) {
           return const CriterionResult();
         }
-        final value = measurements.last.value;
+        final latest = measurements.last;
+        var value = latest.value;
+        final interval = criterion.measurementMode.elapsedDays;
+        if (interval != null) {
+          if (measurements.length < 2) return const CriterionResult();
+          final previous = measurements[measurements.length - 2];
+          final milliseconds = latest.at.difference(previous.at).inMilliseconds;
+          if (milliseconds <= 0) return const CriterionResult();
+          final elapsedDays = milliseconds / Duration.millisecondsPerDay;
+          value = (latest.value - previous.value) / elapsedDays * interval;
+          if (!value.isFinite) return const CriterionResult();
+        }
+        if (target == null) return CriterionResult(value: value);
         final met = switch (criterion.comparison) {
           Comparison.atLeast => value >= target,
           Comparison.atMost => value <= target,
