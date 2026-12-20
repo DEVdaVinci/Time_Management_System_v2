@@ -3,6 +3,7 @@ import 'package:time_management_system/domain/insights.dart';
 import 'package:time_management_system/domain/pilot_store.dart';
 import 'package:time_management_system/domain/planning.dart';
 import 'package:time_management_system/domain/review.dart';
+import 'package:time_management_system/domain/organization.dart';
 
 DateTime at(int hour, [int day = 1]) => DateTime(2026, 2, day, hour);
 const hour = Duration(hours: 1);
@@ -251,5 +252,129 @@ void main() {
     expect(csv, contains('"\'=SUM(A1)"'));
     expect(csv, contains('"a,""b"""'));
     expect(csv, contains('rating_0_10,2.5000,2'));
+  });
+
+  test(
+      'task, action and activity taxonomies inherit ancestors without double counting',
+      () {
+    const organization = OrganizationSnapshot(categories: [
+      CategoryNode(id: 'parent', title: 'Wellness'),
+      CategoryNode(id: 'a', title: 'Exercise', parentId: 'parent'),
+      CategoryNode(id: 'b', title: 'Preparation', parentId: 'parent'),
+    ], tags: [
+      TagNode(id: 'root', title: 'Health'),
+      TagNode(id: 'p', title: 'Mind', parentIds: ['root']),
+      TagNode(id: 'q', title: 'Body', parentIds: ['root']),
+      TagNode(id: 'leaf', title: 'Focus', parentIds: ['p', 'q']),
+    ], assignments: [
+      OrganizationAssignment(
+          ref: ObjectRef(OrganizationKind.task, 'task'),
+          categoryId: 'a',
+          tagIds: ['p']),
+      OrganizationAssignment(
+          ref: ObjectRef(OrganizationKind.action, 'action'),
+          categoryId: 'b',
+          tagIds: ['leaf']),
+      OrganizationAssignment(
+          ref: ObjectRef(OrganizationKind.activity, 'activity'),
+          categoryId: 'a',
+          tagIds: ['q']),
+    ]);
+    const tasks = [
+      PilotTask(
+          id: 'task', title: 'Workout', category: 'Exercise', tags: ['Mind']),
+      PilotTask(
+          id: 'inline', title: 'Errand', category: 'Errands', tags: ['Travel'])
+    ];
+    const definitions = [
+      WorkDefinition(id: 'action', title: 'Warm up', kind: WorkKind.action),
+      WorkDefinition(id: 'activity', title: 'Workout', kind: WorkKind.activity)
+    ];
+    final logs = [
+      PilotLog(
+          id: 'action-log',
+          title: 'Warm up',
+          taskId: 'task',
+          definitionId: 'action',
+          start: at(1),
+          end: at(3)),
+      PilotLog(
+          id: 'activity-log',
+          title: 'Workout',
+          definitionId: 'activity',
+          start: at(2),
+          end: at(4)),
+      log('inline-log', 4, 5, task: 'inline'),
+    ];
+    final report = calculateInsights(
+        period: firstDay,
+        logs: logs,
+        tasks: tasks,
+        assessments: [],
+        definitions: definitions,
+        organization: organization);
+    expect(report.total.elapsed, const Duration(hours: 4));
+    final categories = {
+      for (final point
+          in report.series(InsightMetric.elapsed, InsightGrouping.category))
+        point.id: point.value
+    };
+    expect(categories, {
+      'category:parent': 3,
+      'category:a': 3,
+      'category:b': 2,
+      'inline:Errands': 1
+    });
+    final tags = {
+      for (final point
+          in report.series(InsightMetric.elapsed, InsightGrouping.tag))
+        point.id: point.value
+    };
+    expect(tags, {
+      'tag:root': 3,
+      'tag:p': 2,
+      'tag:q': 3,
+      'tag:leaf': 2,
+      'inline-tag:Travel': 1
+    });
+    final options = insightCategoryOptions(tasks, organization);
+    expect(
+        options.map((option) => option.id),
+        containsAll(
+            ['category:parent', 'category:a', 'category:b', 'inline:Errands']));
+    expect(
+        options.map((option) => option.id), isNot(contains('inline:Exercise')));
+    final filtered = calculateInsights(
+        period: firstDay,
+        logs: logs,
+        tasks: tasks,
+        assessments: [],
+        definitions: definitions,
+        organization: organization,
+        category: 'category:parent');
+    expect(filtered.total.elapsed, const Duration(hours: 3));
+    final inline = calculateInsights(
+        period: firstDay,
+        logs: logs,
+        tasks: tasks,
+        assessments: [],
+        definitions: definitions,
+        organization: organization,
+        category: 'inline:Errands');
+    expect(inline.total.elapsed, hour);
+  });
+
+  test(
+      'comparison CSV retains both metrics and applies category only to log series',
+      () {
+    final csv =
+        insightCsv(InsightMetric.elapsed, [const InsightPoint('Day', 1)],
+            category: 'Work',
+            additionalSeries: {
+              InsightMetric.breakTime: [const InsightPoint('Day', 2)]
+            });
+    expect(csv, contains('elapsed,hours,1.0000,,,"Work"'));
+    expect(csv, contains('breakTime,hours,2.0000,,,""'));
+    expect(csv.split('\r\n'), hasLength(3));
   });
 }

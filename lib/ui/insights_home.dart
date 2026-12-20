@@ -12,6 +12,7 @@ import '../domain/insights.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/planning.dart';
 import '../domain/review.dart';
+import '../domain/organization.dart';
 
 enum _Chart { bars, line, table }
 
@@ -22,11 +23,13 @@ class InsightsHome extends StatefulWidget {
       required this.pilot,
       required this.planning,
       this.loadSleep,
+      this.loadOrganization,
       this.definitionForLog});
   final ReviewStore store;
   final PilotStore pilot;
   final PlanningStore planning;
   final Future<List<InsightSleep>> Function()? loadSleep;
+  final Future<OrganizationSnapshot> Function()? loadOrganization;
   final String? Function(PilotLog)? definitionForLog;
 
   @override
@@ -46,8 +49,10 @@ class _InsightsHomeState extends State<InsightsHome> {
   List<PilotCheckIn> _checkIns = [];
   List<WorkDefinition> _definitions = [];
   List<InsightSleep> _sleep = [];
+  OrganizationSnapshot? _organization;
   InsightReport? _report;
   InsightMetric _metric = InsightMetric.elapsed;
+  InsightMetric? _comparison;
   InsightGrouping _grouping = InsightGrouping.day;
   _Chart _chart = _Chart.bars;
   String? _category, _error;
@@ -103,6 +108,7 @@ class _InsightsHomeState extends State<InsightsHome> {
           : await bounded.checkInsForPeriod(period.start, period.end);
       final definitions = await widget.planning.definitions();
       final sleep = await widget.loadSleep?.call() ?? [];
+      final organization = await widget.loadOrganization?.call();
       if (!mounted || revision != _revision) return;
       setState(() {
         _logs = logs;
@@ -113,7 +119,9 @@ class _InsightsHomeState extends State<InsightsHome> {
         _checkIns = checkIns;
         _definitions = definitions;
         _sleep = sleep;
-        if (_category != null && !_categories.contains(_category)) {
+        _organization = organization;
+        if (_category != null &&
+            !_categories.any((category) => category.id == _category)) {
           _category = null;
         }
         _calculate();
@@ -129,11 +137,12 @@ class _InsightsHomeState extends State<InsightsHome> {
     }
   }
 
-  List<String> get _categories => {
-        for (final task in _tasks) insightCategory(task),
-        'Uncategorized'
-      }.toList()
-        ..sort();
+  List<InsightGroup> get _categories =>
+      insightCategoryOptions(_tasks, _organization);
+  String? get _categoryLabel => _categories
+      .where((category) => category.id == _category)
+      .firstOrNull
+      ?.label;
 
   void _calculate() {
     _report = calculateInsights(
@@ -147,6 +156,7 @@ class _InsightsHomeState extends State<InsightsHome> {
         samples: _samples,
         checkIns: _checkIns,
         sleepSessions: _sleep,
+        organization: _organization,
         category: _category);
   }
 
@@ -194,7 +204,8 @@ class _InsightsHomeState extends State<InsightsHome> {
     }
   }
 
-  Future<void> _export(List<InsightPoint> points, {required bool image}) async {
+  Future<void> _export(List<InsightPoint> points,
+      {required bool image, List<InsightPoint>? comparisonPoints}) async {
     setState(() => _exporting = true);
     try {
       final day = _period.start.toIso8601String().split('T').first;
@@ -202,7 +213,11 @@ class _InsightsHomeState extends State<InsightsHome> {
       final csv = insightCsv(_metric, points,
           period: _period,
           grouping: _grouping,
-          category: _metric.isLogMetric ? _category : null);
+          category: _categoryLabel,
+          additionalSeries: {
+            if (_comparison != null && comparisonPoints != null)
+              _comparison!: comparisonPoints
+          });
       late Uint8List bytes;
       if (image) {
         final boundary = _chartKey.currentContext?.findRenderObject()
@@ -280,8 +295,8 @@ class _InsightsHomeState extends State<InsightsHome> {
                               value: '', child: Text('All categories')),
                           for (final category in _categories)
                             DropdownMenuItem(
-                                value: category,
-                                child: Text(category,
+                                value: category.id,
+                                child: Text(category.label,
                                     overflow: TextOverflow.ellipsis)),
                         ],
                         onChanged: (category) => setState(() {
@@ -429,6 +444,18 @@ class _InsightsHomeState extends State<InsightsHome> {
         ? _Chart.values
         : [_Chart.bars, _Chart.table];
     final points = report.series(_metric, _grouping);
+    final compareAllowed =
+        _grouping == InsightGrouping.day && _chart == _Chart.line;
+    final comparisonOptions = metrics
+        .where((metric) =>
+            metric != _metric && metric.isRating == _metric.isRating)
+        .toList();
+    final comparison = compareAllowed && comparisonOptions.contains(_comparison)
+        ? _comparison
+        : null;
+    final comparisonPoints = comparison == null
+        ? null
+        : report.series(comparison, InsightGrouping.day);
     final limit = _chart == _Chart.bars ? 12 : 30;
     final displayed = points.take(limit).toList();
     return _card('Explore data', [
@@ -443,6 +470,9 @@ class _InsightsHomeState extends State<InsightsHome> {
           ],
           onChanged: (metric) => setState(() {
                 _metric = metric!;
+                if (_comparison == _metric ||
+                    _comparison?.isRating != _metric.isRating)
+                  _comparison = null;
                 if (!_metric.isLogMetric) _grouping = InsightGrouping.day;
               })),
       const SizedBox(height: 12),
@@ -458,6 +488,7 @@ class _InsightsHomeState extends State<InsightsHome> {
                 _grouping = grouping!;
                 if (_grouping != InsightGrouping.day && _chart == _Chart.line) {
                   _chart = _Chart.bars;
+                  _comparison = null;
                 }
               })),
       const SizedBox(height: 12),
@@ -466,8 +497,29 @@ class _InsightsHomeState extends State<InsightsHome> {
           ChoiceChip(
               label: Text(_capitalize(chart.name)),
               selected: _chart == chart,
-              onSelected: (_) => setState(() => _chart = chart))
+              onSelected: (_) => setState(() {
+                    _chart = chart;
+                    if (chart != _Chart.line) _comparison = null;
+                  }))
       ]),
+      if (compareAllowed) ...[
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          value: comparison?.name ?? '',
+          isExpanded: true,
+          decoration:
+              const InputDecoration(labelText: 'Compare with (same unit)'),
+          items: [
+            const DropdownMenuItem(value: '', child: Text('No comparison')),
+            for (final metric in comparisonOptions)
+              DropdownMenuItem(
+                  value: metric.name, child: Text(_metricLabel(metric))),
+          ],
+          onChanged: (value) => setState(() => _comparison = comparisonOptions
+              .where((metric) => metric.name == value)
+              .firstOrNull),
+        ),
+      ],
       const SizedBox(height: 12),
       if (_grouping != InsightGrouping.day)
         const Text(
@@ -487,18 +539,26 @@ class _InsightsHomeState extends State<InsightsHome> {
                         Text('${_metricLabel(_metric)} by ${_grouping.name}',
                             style: Theme.of(context).textTheme.titleMedium),
                         Text(
-                            '$_dateRange${_metric.isLogMetric && _category != null ? ' · $_category' : ''}'),
+                            '$_dateRange${_categoryLabel != null && (_metric.isLogMetric || comparison?.isLogMetric == true) ? ' · $_categoryLabel (activity metrics)' : ''}'),
                         const SizedBox(height: 12),
                         if (points.isEmpty)
                           const Text('No data for this selection.')
                         else if (_chart == _Chart.line) ...[
+                          Wrap(spacing: 12, runSpacing: 4, children: [
+                            _legend(_metricLabel(_metric),
+                                Theme.of(context).colorScheme.primary),
+                            if (comparison != null)
+                              _legend(_metricLabel(comparison),
+                                  Theme.of(context).colorScheme.tertiary),
+                          ]),
                           SizedBox(
                               height: 180,
                               child: CustomPaint(
                                   painter: _LinePainter(
                                       points,
                                       Theme.of(context).colorScheme,
-                                      _metric.isRating),
+                                      _metric.isRating,
+                                      comparisonPoints),
                                   child: const SizedBox.expand())),
                           Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -519,6 +579,12 @@ class _InsightsHomeState extends State<InsightsHome> {
         ExpansionTile(title: const Text('Chart values'), children: [
           for (final point in displayed)
             _labelValue(point.label, _pointValue(point.value)),
+          if (comparison != null && comparisonPoints != null) ...[
+            Text(_metricLabel(comparison),
+                style: Theme.of(context).textTheme.titleMedium),
+            for (final point in comparisonPoints.take(limit))
+              _labelValue(point.label, _pointValue(point.value)),
+          ],
           if (points.length > limit)
             Text('Showing $limit of ${points.length}. CSV contains every row.'),
         ]),
@@ -527,18 +593,27 @@ class _InsightsHomeState extends State<InsightsHome> {
         OutlinedButton.icon(
             onPressed: _exporting || points.isEmpty
                 ? null
-                : () => _export(points, image: false),
+                : () => _export(points,
+                    image: false, comparisonPoints: comparisonPoints),
             icon: const Icon(Icons.file_download_outlined),
             label: const Text('Export CSV')),
         OutlinedButton.icon(
             onPressed: _exporting || points.isEmpty
                 ? null
-                : () => _export(points, image: true),
+                : () => _export(points,
+                    image: true, comparisonPoints: comparisonPoints),
             icon: const Icon(Icons.image_outlined),
             label: const Text('Save image')),
       ]),
     ]);
   }
+
+  Widget _legend(String label, Color color) =>
+      Row(mainAxisSize: MainAxisSize.min, children: [
+        Container(width: 14, height: 4, color: color),
+        const SizedBox(width: 5),
+        Text(label),
+      ]);
 
   Widget _bars(List<InsightPoint> points) {
     final max = _metric.isRating
@@ -584,8 +659,9 @@ String _metricLabel(InsightMetric metric) => switch (metric) {
     };
 
 class _LinePainter extends CustomPainter {
-  const _LinePainter(this.points, this.colors, this.rating);
+  const _LinePainter(this.points, this.colors, this.rating, this.comparison);
   final List<InsightPoint> points;
+  final List<InsightPoint>? comparison;
   final ColorScheme colors;
   final bool rating;
   @override
@@ -593,7 +669,7 @@ class _LinePainter extends CustomPainter {
     final graph = Rect.fromLTWH(32, 7, size.width - 40, size.height - 14);
     final maximum = rating
         ? 10.0
-        : points.fold(1.0,
+        : [...points, ...?comparison].fold(1.0,
             (max, p) => p.value != null && p.value! > max ? p.value! : max);
     final grid = Paint()
       ..color = colors.outlineVariant
@@ -610,28 +686,37 @@ class _LinePainter extends CustomPainter {
       label.paint(canvas, Offset(0, y - label.height / 2));
       label.dispose();
     }
-    final paint = Paint()
-      ..color = colors.primary
-      ..strokeWidth = 2.5
-      ..strokeCap = StrokeCap.round;
-    Offset? previous;
-    for (var i = 0; i < points.length; i++) {
-      final value = points[i].value;
-      if (value == null) {
-        previous = null;
-        continue;
+    void drawSeries(List<InsightPoint> values, Color color) {
+      final paint = Paint()
+        ..color = color
+        ..strokeWidth = 2.5
+        ..strokeCap = StrokeCap.round;
+      Offset? previous;
+      for (var i = 0; i < values.length; i++) {
+        final value = values[i].value;
+        if (value == null) {
+          previous = null;
+          continue;
+        }
+        final x = values.length == 1
+            ? graph.center.dx
+            : graph.left + graph.width * i / (values.length - 1);
+        final position =
+            Offset(x, graph.bottom - graph.height * value / maximum);
+        if (previous != null) canvas.drawLine(previous, position, paint);
+        canvas.drawCircle(position, 2.5, paint);
+        previous = position;
       }
-      final x = points.length == 1
-          ? graph.center.dx
-          : graph.left + graph.width * i / (points.length - 1);
-      final position = Offset(x, graph.bottom - graph.height * value / maximum);
-      if (previous != null) canvas.drawLine(previous, position, paint);
-      canvas.drawCircle(position, 2.5, paint);
-      previous = position;
     }
+
+    drawSeries(points, colors.primary);
+    if (comparison != null) drawSeries(comparison!, colors.tertiary);
   }
 
   @override
   bool shouldRepaint(_LinePainter old) =>
-      old.points != points || old.colors != colors || old.rating != rating;
+      old.points != points ||
+      old.comparison != comparison ||
+      old.colors != colors ||
+      old.rating != rating;
 }

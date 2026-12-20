@@ -1,6 +1,7 @@
 import 'pilot_store.dart';
 import 'planning.dart';
 import 'review.dart';
+import 'organization.dart';
 
 enum ActivityOutcome {
   productive,
@@ -315,6 +316,127 @@ String insightCategory(PilotTask? task) =>
         ? 'Uncategorized'
         : task.category.trim();
 
+class _InsightTaxonomy {
+  _InsightTaxonomy(this.snapshot)
+      : assignments = {
+          for (final assignment
+              in snapshot?.assignments ?? const <OrganizationAssignment>[])
+            assignment.ref: assignment,
+        },
+        categories = {
+          for (final node in snapshot?.categories ?? const <CategoryNode>[])
+            node.id: node
+        },
+        tags = {
+          for (final node in snapshot?.tags ?? const <TagNode>[]) node.id: node
+        };
+
+  final OrganizationSnapshot? snapshot;
+  final Map<ObjectRef, OrganizationAssignment> assignments;
+  final Map<String, CategoryNode> categories;
+  final Map<String, TagNode> tags;
+  final _categoryLabels = <String, InsightGroup>{};
+  final _categoryCache = <ObjectRef, Set<InsightGroup>>{};
+  final _tagCache = <ObjectRef, Set<InsightGroup>>{};
+
+  InsightGroup get uncategorized => (
+        id: snapshot == null ? 'Uncategorized' : 'uncategorized',
+        label: 'Uncategorized'
+      );
+
+  InsightGroup categoryGroup(CategoryNode node) => _categoryLabels.putIfAbsent(
+      node.id,
+      () =>
+          (id: 'category:${node.id}', label: snapshot!.categoryPath(node.id)));
+  InsightGroup inlineCategory(PilotTask task) => (
+        id: snapshot == null
+            ? task.category.trim()
+            : 'inline:${task.category.trim()}',
+        label: task.category.trim()
+      );
+
+  ObjectRef? taskRef(PilotTask? task) =>
+      task == null ? null : ObjectRef(OrganizationKind.task, task.id);
+  ObjectRef? definitionRef(WorkDefinition? definition) => definition == null
+      ? null
+      : ObjectRef(
+          definition.kind == WorkKind.action
+              ? OrganizationKind.action
+              : OrganizationKind.activity,
+          definition.id);
+
+  Set<InsightGroup> _categories(ObjectRef ref) =>
+      _categoryCache.putIfAbsent(ref, () {
+        final result = <InsightGroup>{};
+        var current = categories[assignments[ref]?.categoryId];
+        while (current != null && result.add(categoryGroup(current))) {
+          current = categories[current.parentId];
+        }
+        return result;
+      });
+
+  Set<InsightGroup> _tags(ObjectRef ref) => _tagCache.putIfAbsent(ref, () {
+        final result = <InsightGroup>{};
+        final pending = [...?assignments[ref]?.tagIds];
+        while (pending.isNotEmpty) {
+          final node = tags[pending.removeLast()];
+          if (node != null &&
+              result.add((id: 'tag:${node.id}', label: node.title))) {
+            pending.addAll(node.parentIds);
+          }
+        }
+        return result;
+      });
+
+  Set<InsightGroup> categoriesFor(PilotTask? task, WorkDefinition? definition) {
+    final t = taskRef(task), d = definitionRef(definition);
+    final groups = <InsightGroup>{
+      if (t != null) ..._categories(t),
+      if (d != null) ..._categories(d),
+      if (task != null &&
+          !assignments.containsKey(t) &&
+          task.category.trim().isNotEmpty)
+        inlineCategory(task),
+    };
+    return groups.isEmpty ? {uncategorized} : groups;
+  }
+
+  Set<InsightGroup> tagsFor(PilotTask? task, WorkDefinition? definition) {
+    final t = taskRef(task), d = definitionRef(definition);
+    final groups = <InsightGroup>{
+      if (t != null) ..._tags(t),
+      if (d != null) ..._tags(d),
+      if (task != null && !assignments.containsKey(t))
+        for (final tag in task.tags.where((tag) => tag.trim().isNotEmpty))
+          (
+            id: snapshot == null
+                ? 'tag:${tag.trim()}'
+                : 'inline-tag:${tag.trim()}',
+            label: tag.trim()
+          ),
+    };
+    return groups.isEmpty ? {(id: 'untagged', label: 'Untagged')} : groups;
+  }
+}
+
+/// Structured category IDs are stable across renames. Legacy inline values
+/// remain usable for profiles or pluggable stores without assignments.
+List<InsightGroup> insightCategoryOptions(
+    List<PilotTask> tasks, OrganizationSnapshot? organization) {
+  final taxonomy = _InsightTaxonomy(organization);
+  final options = <InsightGroup>{
+    taxonomy.uncategorized,
+    for (final node in organization?.categories ?? const <CategoryNode>[])
+      taxonomy.categoryGroup(node),
+    for (final task in tasks)
+      if (!taxonomy.assignments.containsKey(taxonomy.taskRef(task)) &&
+          task.category.trim().isNotEmpty)
+        taxonomy.inlineCategory(task),
+  }.toList()
+    ..sort((a, b) => a.label.compareTo(b.label));
+  return options;
+}
+
 /// Sweep actual logged intervals. Every elapsed time slice appears once in
 /// totals. A group is independently unioned, so different groups may overlap.
 InsightReport calculateInsights(
@@ -328,10 +450,12 @@ InsightReport calculateInsights(
     List<StateSample> samples = const [],
     List<PilotCheckIn> checkIns = const [],
     List<InsightSleep> sleepSessions = const [],
+    OrganizationSnapshot? organization,
     String? category}) {
   final taskById = {for (final t in tasks) t.id: t};
   final definitionById = {for (final d in definitions) d.id: d};
   final assessmentsById = {for (final a in assessments) a.logId: a};
+  final taxonomy = _InsightTaxonomy(organization);
   var activityTime = Duration.zero;
   var approximate = 0;
   final startEvents = <DateTime, List<_Evidence>>{};
@@ -341,8 +465,11 @@ InsightReport calculateInsights(
   };
   for (final log in logs) {
     final task = taskById[log.taskId];
-    final key = insightCategory(task);
-    if ((category != null && key != category) ||
+    final definition =
+        definitionById[definitionForLog?.call(log) ?? log.definitionId];
+    final categoryGroups = taxonomy.categoriesFor(task, definition);
+    if ((category != null &&
+            !categoryGroups.any((group) => group.id == category)) ||
         !period.overlaps(log.start, log.latestEnd ?? log.end)) continue;
     if ((log.latestStart != null &&
             !log.start.isAtSameMomentAs(log.latestStart!)) ||
@@ -353,12 +480,9 @@ InsightReport calculateInsights(
     final from = _max(log.start, period.start), to = _min(log.end, period.end);
     if (!to.isAfter(from)) continue;
     activityTime += to.difference(from);
-    final definition = definitionById[definitionForLog?.call(log)];
     final groups = <InsightGrouping, Set<InsightGroup>>{
-      InsightGrouping.category: {(id: key, label: key)},
-      InsightGrouping.tag: task == null || task.tags.isEmpty
-          ? {(id: 'untagged', label: 'Untagged')}
-          : {for (final tag in task.tags) (id: 'tag:$tag', label: tag)},
+      InsightGrouping.category: categoryGroups,
+      InsightGrouping.tag: taxonomy.tagsFor(task, definition),
       InsightGrouping.entity: {
         if (task != null)
           (id: 'task:${task.id}', label: '${task.title} (task)'),
@@ -450,7 +574,10 @@ InsightReport calculateInsights(
 /// Spreadsheet-safe quoted CSV. Untrusted labels beginning with formula
 /// operators are prefixed with an apostrophe before quoting.
 String insightCsv(InsightMetric metric, List<InsightPoint> points,
-    {InsightPeriod? period, InsightGrouping? grouping, String? category}) {
+    {InsightPeriod? period,
+    InsightGrouping? grouping,
+    String? category,
+    Map<InsightMetric, List<InsightPoint>> additionalSeries = const {}}) {
   String cell(String value) {
     final text = RegExp(r'^\s*[=+@\-]').hasMatch(value) ? "'$value" : value;
     return '"${text.replaceAll('"', '""')}"';
@@ -458,7 +585,8 @@ String insightCsv(InsightMetric metric, List<InsightPoint> points,
 
   return [
     'group,id,metric,unit,value,samples,grouping,category,period_start,period_end_exclusive',
-    for (final p in points)
-      '${cell(p.label)},${cell(p.id)},${metric.name},${metric.isRating ? 'rating_0_10' : 'hours'},${p.value?.toStringAsFixed(4) ?? ''},${p.count ?? ''},${grouping?.name ?? ''},${cell(category ?? '')},${period?.start.toIso8601String() ?? ''},${period?.end.toIso8601String() ?? ''}',
+    for (final entry in {metric: points, ...additionalSeries}.entries)
+      for (final p in entry.value)
+        '${cell(p.label)},${cell(p.id)},${entry.key.name},${entry.key.isRating ? 'rating_0_10' : 'hours'},${p.value?.toStringAsFixed(4) ?? ''},${p.count ?? ''},${grouping?.name ?? ''},${cell(entry.key.isLogMetric ? category ?? '' : '')},${period?.start.toIso8601String() ?? ''},${period?.end.toIso8601String() ?? ''}',
   ].join('\r\n');
 }
