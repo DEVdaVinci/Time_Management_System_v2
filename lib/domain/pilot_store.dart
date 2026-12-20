@@ -187,6 +187,7 @@ class PilotLog {
   const PilotLog(
       {required this.id,
       this.taskId,
+      this.definitionId,
       required this.title,
       required this.start,
       required this.end,
@@ -197,13 +198,15 @@ class PilotLog {
       this.fixedDurationSeconds,
       this.sessionId});
   final String id, title, notes, context;
-  final String? taskId, sessionId;
+  final String? taskId, definitionId, sessionId;
   final DateTime start, end;
   final DateTime? latestStart, latestEnd;
   final int? fixedDurationSeconds;
   Row toRow() => {
         'id': id,
         'taskId': taskId,
+        // Preserve old assessment fingerprints when there is no definition.
+        if (definitionId != null) 'definitionId': definitionId,
         'title': title,
         'start': stamp(start),
         'end': stamp(end),
@@ -217,6 +220,7 @@ class PilotLog {
   factory PilotLog.fromRow(Row r) => PilotLog(
       id: r['id'] as String,
       taskId: r['taskId'] as String?,
+      definitionId: r['definitionId'] as String?,
       title: r['title'] as String,
       start: time(r['start']),
       end: time(r['end']),

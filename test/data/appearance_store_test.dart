@@ -30,22 +30,31 @@ void main() {
       expect((await store.appearance.load()).accent, AppearanceAccent.violet);
       final older = jsonDecode(current) as Map;
       older['schemaVersion'] = 6;
-      (older['tables'] as Map).remove('appearance_preferences');
+      final tables = older['tables'] as Map;
+      for (final name in [
+        'appearance_preferences',
+        'current_activities',
+        'sleep_events',
+        'tracking_preferences',
+        'organization_categories',
+        'organization_category_parents',
+        'organization_tags',
+        'organization_tag_parents',
+        'organization_assignments',
+        'organization_object_tags'
+      ]) {
+        tables.remove(name);
+      }
+      for (final row in tables['logs'] as List) {
+        (row as Map).remove('definitionId');
+      }
       await store.backup.restoreJson(jsonEncode(older));
       expect((await store.appearance.load()).mode, AppearanceMode.system);
       expect((await store.tasks()).single.title, 'Retained task');
       await store.backup.restoreJson(current);
       expect((await store.appearance.load()).accent, AppearanceAccent.violet);
-      await store.close();
-      store = null;
-      final db = await openDatabase(path);
-      await db.execute('DROP TABLE appearance_preferences');
-      await db.setVersion(6);
-      await db.close();
-      store = await SQLitePilotStore.open(path: path);
-      expect(
-          (await store.appearance.load()).accent, AppearanceAccent.grayscale);
-      expect((await store.tasks()).single.title, 'Retained task');
+      // Physical v6 migration is covered by the frozen-schema fixture in
+      // pilot_database_test; dropping only appearance on a v8 DB is not v6.
     } finally {
       await store?.close();
       await deleteDatabase(path);

@@ -8,6 +8,7 @@ import 'package:time_management_system/data/planning_store.dart';
 import 'package:time_management_system/data/sqlite_pilot_store.dart';
 import 'package:time_management_system/data/template_store.dart';
 import 'package:time_management_system/data/voice_preferences_store.dart';
+import 'package:time_management_system/data/appearance_store.dart';
 import 'package:time_management_system/domain/alarm_settings.dart';
 import 'package:time_management_system/domain/calendar_time.dart';
 import 'package:time_management_system/domain/pilot_store.dart';
@@ -71,6 +72,18 @@ Future<void> _historicalDatabase(String path, int version) async {
           await AlarmSettingsStore.createSchema(db);
         }
         if (version >= 5) await VoicePreferencesStore.createSchema(db);
+        if (version >= 6) {
+          await db.execute(
+              "ALTER TABLE blocks ADD COLUMN contextLabel TEXT NOT NULL DEFAULT 'Work'");
+          await db.execute(
+              "ALTER TABLE blocks ADD COLUMN allowedTaskIds TEXT NOT NULL DEFAULT '[]'");
+          await db.execute(
+              "ALTER TABLE blocks ADD COLUMN allowedCategories TEXT NOT NULL DEFAULT '[]'");
+          await db.execute(
+              'ALTER TABLE blocks ADD COLUMN unrestricted INTEGER NOT NULL DEFAULT 0');
+          await db.execute('ALTER TABLE blocks ADD COLUMN zoneId TEXT');
+        }
+        if (version >= 7) await AppearanceStore.createSchema(db);
       });
   try {
     await db.insert('tasks', {
@@ -213,8 +226,8 @@ void main() {
         isTrue);
   });
 
-  for (final version in [1, 2, 3, 4, 5]) {
-    test('v$version migrates to v7 without losing linked history', () async {
+  for (final version in [1, 2, 3, 4, 5, 6, 7]) {
+    test('v$version migrates to v8 without losing linked history', () async {
       await _historicalDatabase(path, version);
       final migrated = store = await SQLitePilotStore.open(path: path);
       final old = (await migrated.tasks()).single;
@@ -228,6 +241,11 @@ void main() {
       expect(block.unrestricted, isFalse);
       expect(block.zoneId, isNull);
       expect((await migrated.logs()).single.sessionId, 'old-session');
+      expect((await migrated.logs()).single.definitionId, isNull);
+      expect(await migrated.tracking.currentActivities(), isEmpty);
+      expect(await migrated.tracking.sleepEvents(), isEmpty);
+      expect((await migrated.appearance.load()).accent,
+          AppearanceAccent.grayscale);
       expect((await migrated.sessions()).single.endedAt, end);
       if (version >= 2) {
         expect((await migrated.planning.goals()).single.taskIds, [old.id]);
@@ -243,7 +261,7 @@ void main() {
       store = null;
       final raw = await openDatabase(path);
       try {
-        expect(await raw.getVersion(), 7);
+        expect(await raw.getVersion(), 8);
         expect(await raw.rawQuery('PRAGMA foreign_key_check'), isEmpty);
       } finally {
         await raw.close();

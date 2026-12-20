@@ -8,7 +8,10 @@ import '../domain/pilot_store.dart';
 import '../domain/planning.dart';
 import '../domain/review.dart';
 import '../domain/templates.dart';
+import '../domain/tracking.dart';
 import 'appearance_store.dart';
+import 'tracking_store.dart';
+import 'organization_store.dart';
 
 class BackupSummary {
   BackupSummary(this.createdAt, this.schemaVersion, Map<String, int> tables)
@@ -73,6 +76,10 @@ class BackupStore {
           await tx.insert(name, row,
               conflictAlgorithm: ConflictAlgorithm.abort);
         }
+      }
+      if (schema.containsKey('organization_categories')) {
+        if (backup.version < 8) await OrganizationStore.migrateLegacyTasks(tx);
+        await OrganizationStore.validateSnapshot(tx);
       }
       await _checkIntegrity(tx);
     });
@@ -143,7 +150,7 @@ class BackupStore {
       DatabaseExecutor tx, _Backup backup) async {
     final current = await _version(tx);
     if (backup.version == 5 &&
-        (current == 6 || current == 7) &&
+        (current == 6 || current == 7 || current == 8) &&
         backup.tables.containsKey('blocks')) {
       for (final row in backup.tables['blocks']!) {
         row.putIfAbsent('contextLabel', () => 'Work');
@@ -153,12 +160,30 @@ class BackupStore {
         row.putIfAbsent('zoneId', () => null);
       }
     } else if (backup.version != current &&
-        !(backup.version == 6 && current == 7)) {
+        !(backup.version == 6 && current == 7) &&
+        !(current == 8 && (backup.version == 6 || backup.version == 7))) {
       throw const FormatException(
           'Backup schema differs from this version of the app.');
     }
-    if (current == 7 && (backup.version == 5 || backup.version == 6)) {
+    if ((current == 7 || current == 8) &&
+        (backup.version == 5 || backup.version == 6)) {
       backup.tables.putIfAbsent('appearance_preferences', () => []);
+    }
+    if (current == 8 && backup.version >= 5 && backup.version < 8) {
+      for (final row in backup.tables['logs'] ?? <Row>[]) {
+        row.putIfAbsent('definitionId', () => null);
+      }
+      for (final name in [
+        ...TrackingStore.tableNames,
+        'organization_categories',
+        'organization_category_parents',
+        'organization_tags',
+        'organization_tag_parents',
+        'organization_assignments',
+        'organization_object_tags',
+      ]) {
+        backup.tables.putIfAbsent(name, () => []);
+      }
     }
     final schema = await _schema(tx);
     if (backup.tables.length != schema.length ||
@@ -191,6 +216,38 @@ class BackupStore {
     final definitions = backup.tables['work_definitions'];
     final taskIds =
         (backup.tables['tasks'] ?? []).map((row) => row['id']).toSet();
+    final definitionIds =
+        (definitions ?? <Row>[]).map((row) => row['id']).toSet();
+    final logIds =
+        (backup.tables['logs'] ?? <Row>[]).map((row) => row['id']).toSet();
+    for (final row in [
+      ...(backup.tables['logs'] ?? <Row>[]),
+      ...(backup.tables['current_activities'] ?? <Row>[])
+    ]) {
+      final taskId = row['taskId'], definitionId = row['definitionId'];
+      if (taskId != null && definitionId != null ||
+          taskId != null && !taskIds.contains(taskId) ||
+          definitionId != null && !definitionIds.contains(definitionId)) {
+        throw const FormatException('Invalid recorded activity reference.');
+      }
+    }
+    if ((backup.tables['current_activities'] ?? <Row>[])
+        .any((row) => logIds.contains(row['id']))) {
+      throw const FormatException(
+          'An activity cannot be current and finalized.');
+    }
+    final eventRows = [...(backup.tables['sleep_events'] ?? <Row>[])]
+      ..sort((a, b) {
+        final byTime = (a['at'] as int).compareTo(b['at'] as int);
+        return byTime != 0
+            ? byTime
+            : (a['sequence'] as int).compareTo(b['sequence'] as int);
+      });
+    try {
+      deriveSleepSessions(eventRows.map(SleepEvent.fromRow).toList());
+    } catch (_) {
+      throw const FormatException('Invalid sleep event history.');
+    }
     for (final row in backup.tables['blocks'] ?? <Row>[]) {
       if (!row.containsKey('contextLabel')) continue; // Generic test databases.
       final block = PilotBlock.fromRow(row);
@@ -281,6 +338,16 @@ class BackupStore {
               latestStart: log.latestStart,
               latestEnd: log.latestEnd,
               fixedSeconds: log.fixedDurationSeconds);
+          break;
+        case 'current_activities':
+          TrackingStore.validateActivity(CurrentActivity.fromRow(row));
+          break;
+        case 'sleep_events':
+          SleepEvent.fromRow(row);
+          break;
+        case 'tracking_preferences':
+          TrackingStore.validatePreferences(
+              TrackingPreferences.fromRow(_payload(row)));
           break;
         case 'sessions':
           PilotSession.fromRow(row);
