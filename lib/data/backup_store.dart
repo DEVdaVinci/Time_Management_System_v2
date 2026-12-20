@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import '../domain/alarm_settings.dart';
+import '../domain/calendar_time.dart';
 import '../domain/pilot_store.dart';
 import '../domain/planning.dart';
 import '../domain/review.dart';
@@ -189,8 +190,16 @@ class BackupStore {
       if (!row.containsKey('contextLabel')) continue; // Generic test databases.
       final block = PilotBlock.fromRow(row);
       if (block.contextLabel.trim().isEmpty ||
-          block.allowedTaskIds.any((id) => !taskIds.contains(id))) {
+          block.allowedTaskIds.any((id) => !taskIds.contains(id)) ||
+          block.allowedCategories.any((category) => category.trim().isEmpty)) {
         throw const FormatException('Invalid block activity permissions.');
+      }
+      if (block.zoneId != null) {
+        try {
+          dateInZone(block.zoneId!, block.start);
+        } catch (_) {
+          throw const FormatException('Invalid scheduled block timezone.');
+        }
       }
     }
     if (definitions != null) {

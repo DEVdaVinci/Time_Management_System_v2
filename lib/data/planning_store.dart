@@ -105,12 +105,18 @@ class PlanningStore {
         final focuses = (await _list(db, 'focus_lists', FocusList.fromRow))
             .map((f) => f.id)
             .toSet();
+        final templates = periods.values.any((p) => p.templateIds.isNotEmpty)
+            ? (await db.query('routine_templates', columns: ['id']))
+                .map((row) => row['id'] as String)
+                .toSet()
+            : <String>{};
         for (final item in periods.values) {
           if (item.title.trim().isEmpty || !item.end.isAfter(item.start)) {
             throw ArgumentError('Enter a title and positive period.');
           }
           if (item.goalIds.any((id) => !goals.contains(id)) ||
-              item.focusIds.any((id) => !focuses.contains(id))) {
+              item.focusIds.any((id) => !focuses.contains(id)) ||
+              item.templateIds.any((id) => !templates.contains(id))) {
             throw ArgumentError('Unknown period link.');
           }
           final visited = {item.id};
