@@ -120,7 +120,9 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
   String search = '';
   OrganizationKind? kind;
   String? category, tag;
-  _ObjectSort sort = _ObjectSort.ascending;
+  late _ObjectSort sort = widget.objects.any((item) => item.lastUsedAt != null)
+      ? _ObjectSort.recent
+      : _ObjectSort.ascending;
   bool onlySelected = false;
   bool creating = false;
   @override
@@ -224,9 +226,10 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
                                   ],
                                   selected: category,
                                   clearLabel: 'All categories');
-                              if (value != null && mounted)
+                              if (value != null && mounted) {
                                 setState(() =>
                                     category = value.isEmpty ? null : value);
+                              }
                             },
                             child: Text(
                                 category == null
@@ -244,9 +247,10 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
                                   ],
                                   selected: tag,
                                   clearLabel: 'All tags');
-                              if (value != null && mounted)
+                              if (value != null && mounted) {
                                 setState(
                                     () => tag = value.isEmpty ? null : value);
+                              }
                             },
                             child: Text(
                                 tag == null

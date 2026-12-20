@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../data/organization_store.dart';
 import '../domain/pilot_store.dart' show newId;
+import 'object_selector.dart';
 
 class OrganizationFields extends StatelessWidget {
   const OrganizationFields(
@@ -14,22 +15,29 @@ class OrganizationFields extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        DropdownButtonFormField<String>(
-            isExpanded: true,
-            value: snapshot.categories.any((c) => c.id == value.categoryId)
-                ? value.categoryId
-                : null,
-            decoration: const InputDecoration(labelText: 'Category'),
-            items: [
-              const DropdownMenuItem(value: null, child: Text('Uncategorized')),
-              for (final c in snapshot.categories)
-                DropdownMenuItem(
-                    value: c.id,
-                    child: Text(snapshot.categoryPath(c.id),
-                        overflow: TextOverflow.ellipsis))
-            ],
-            onChanged: (id) => onChanged(OrganizationAssignment(
-                ref: value.ref, categoryId: id, tagIds: value.tagIds))),
+        ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Category'),
+            subtitle: Text(value.categoryId == null
+                ? 'Uncategorized'
+                : snapshot.categoryPath(value.categoryId!)),
+            trailing: const Icon(Icons.arrow_drop_down),
+            onTap: () async {
+              final id = await showNamedOption(context,
+                  title: 'Select category',
+                  options: [
+                    for (final c in snapshot.categories)
+                      (c.id, snapshot.categoryPath(c.id))
+                  ],
+                  selected: value.categoryId,
+                  clearLabel: 'Uncategorized');
+              if (id != null && context.mounted) {
+                onChanged(OrganizationAssignment(
+                    ref: value.ref,
+                    categoryId: id.isEmpty ? null : id,
+                    tagIds: value.tagIds));
+              }
+            }),
         ListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Tags'),
@@ -41,7 +49,7 @@ class OrganizationFields extends StatelessWidget {
             onTap: () async {
               final chosen = await _tagPicker(
                   context, snapshot.tags, value.tagIds.toSet(), 'Select tags');
-              if (chosen != null) {
+              if (chosen != null && context.mounted) {
                 onChanged(OrganizationAssignment(
                     ref: value.ref,
                     categoryId: value.categoryId,
@@ -54,38 +62,53 @@ class OrganizationFields extends StatelessWidget {
 Future<List<String>?> _tagPicker(BuildContext context, List<TagNode> tags,
     Set<String> initial, String title) async {
   final selected = {...initial};
+  var search = '';
   return showDialog<List<String>>(
       context: context,
-      builder: (context) => StatefulBuilder(
-          builder: (context, update) => AlertDialog(
-                  title: Text(title),
-                  content: SizedBox(
-                      width: 400,
-                      height: 300,
-                      child: ListView.builder(
-                          itemCount: tags.length,
-                          itemBuilder: (context, i) {
-                            final tag = tags[i];
-                            return CheckboxListTile(
-                                title: Text(tag.title),
-                                value: selected.contains(tag.id),
-                                onChanged: (v) => update(() {
-                                      if (v == true) {
-                                        selected.add(tag.id);
-                                      } else {
-                                        selected.remove(tag.id);
-                                      }
-                                    }));
-                          })),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('Cancel')),
-                    FilledButton(
-                        onPressed: () =>
-                            Navigator.pop(context, selected.toList()),
-                        child: const Text('Select'))
-                  ])));
+      builder: (context) => StatefulBuilder(builder: (context, update) {
+            final visible = tags
+                .where((tag) => tag.title
+                    .toLowerCase()
+                    .contains(search.trim().toLowerCase()))
+                .toList();
+            return AlertDialog(
+                title: Text(title),
+                content: SizedBox(
+                    width: 400,
+                    height: 300,
+                    child: Column(children: [
+                      TextField(
+                          decoration: const InputDecoration(
+                              labelText: 'Search tags',
+                              prefixIcon: Icon(Icons.search)),
+                          onChanged: (text) => update(() => search = text)),
+                      Expanded(
+                          child: ListView.builder(
+                              itemCount: visible.length,
+                              itemBuilder: (context, i) {
+                                final tag = visible[i];
+                                return CheckboxListTile(
+                                    title: Text(tag.title),
+                                    value: selected.contains(tag.id),
+                                    onChanged: (v) => update(() {
+                                          if (v == true) {
+                                            selected.add(tag.id);
+                                          } else {
+                                            selected.remove(tag.id);
+                                          }
+                                        }));
+                              })),
+                    ])),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () =>
+                          Navigator.pop(context, selected.toList()),
+                      child: const Text('Select'))
+                ]);
+          }));
 }
 
 class OrganizationHome extends StatefulWidget {

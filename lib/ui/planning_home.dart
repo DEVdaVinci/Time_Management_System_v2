@@ -1134,7 +1134,7 @@ class _PlanningHomeState extends State<PlanningHome> {
                                     if (mounted) await _refresh();
                                     return _selectable(item);
                                   });
-                        if (chosen != null && mounted)
+                        if (chosen != null && mounted) {
                           update(() {
                             for (final ref in chosen) {
                               final rule =
@@ -1144,6 +1144,7 @@ class _PlanningHomeState extends State<PlanningHome> {
                               }
                             }
                           });
+                        }
                       })
                 else
                   _addChoice(
@@ -1163,7 +1164,7 @@ class _PlanningHomeState extends State<PlanningHome> {
                               for (final c in organization.categories)
                                 (c.title, organization.categoryPath(c.id))
                             ]);
-                        if (chosen != null && mounted)
+                        if (chosen != null && mounted) {
                           update(() {
                             final rule = FocusRule(
                                 kind: FocusKind.category, ref: chosen);
@@ -1171,6 +1172,7 @@ class _PlanningHomeState extends State<PlanningHome> {
                               items.add(rule);
                             }
                           });
+                        }
                       },
                       child: const Text('Select category')),
                 _text(text, 'Rule content'),

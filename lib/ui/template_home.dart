@@ -359,8 +359,9 @@ class _TemplateEditorState extends State<_TemplateEditor> {
                                     .toList(),
                                 selected: category,
                                 clearLabel: 'Any category');
-                            if (choice != null && context.mounted)
+                            if (choice != null && context.mounted) {
                               local(() => category = choice);
+                            }
                           })
                     else if (!specific)
                       TextFormField(
