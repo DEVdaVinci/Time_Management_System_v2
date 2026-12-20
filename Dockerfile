@@ -1,8 +1,9 @@
 # Flutter's standard Linux SDK archive is x64, so this builder targets linux/amd64.
 FROM ubuntu:24.04@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
 
-ARG FLUTTER_VERSION=3.50.3
-ARG FLUTTER_SHA256=2e33e549e2dc61593bad95296ca55da2bae072c2d84e9c010d80a982037364ce
+# Match the SDK used to generate the pilot's verified pubspec.lock and APK.
+ARG FLUTTER_VERSION=3.22.3
+ARG FLUTTER_SHA256=9c5f70ba118b9163552144901a2efd91d40b22a68a04e67271d6a5ad936e8368
 ARG ANDROID_TOOLS=15859902
 ARG ANDROID_TOOLS_SHA256=4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583
 
@@ -33,8 +34,8 @@ RUN mkdir -p "$ANDROID_HOME/cmdline-tools" \
     && rm -r /tmp/android-tools /tmp/android-tools.zip \
     && yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null \
     && sdkmanager --sdk_root="$ANDROID_HOME" \
-      "platform-tools" "platforms;android-35" "platforms;android-37" \
-      "build-tools;35.0.0" "build-tools;36.0.0" "ndk;28.2.13676358"
+      "platform-tools" "platforms;android-34" "platforms;android-35" \
+      "build-tools;34.0.0" "ndk;23.1.7779620"
 
 RUN git config --global --add safe.directory "$FLUTTER_ROOT" \
     && flutter config --no-analytics \

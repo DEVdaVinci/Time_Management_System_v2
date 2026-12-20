@@ -7,7 +7,8 @@ flutter pub get --enforce-lockfile
 dart format --output=none --set-exit-if-changed lib test
 flutter analyze
 flutter test
-flutter build apk --debug
+# The owner's Android phone uses ARM64. Override for an alternate test device.
+flutter build apk --debug --target-platform "${ANDROID_TARGET_PLATFORM:-android-arm64}"
 
 mkdir -p artifacts
 cp build/app/outputs/flutter-apk/app-debug.apk artifacts/tms-preview.apk
