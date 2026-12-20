@@ -25,6 +25,21 @@ Future<SelectableObject?> createWorkDefinition(
                 organization: organization,
                 initialKind: kind)));
 
+Future<SelectableObject?> createGoal(
+  BuildContext context, {
+  required PlanningStore store,
+  required PilotStore pilot,
+  OrganizationStore? organization,
+}) =>
+    Navigator.push<SelectableObject>(
+        context,
+        MaterialPageRoute(
+            builder: (_) => PlanningHome(
+                store: store,
+                pilot: pilot,
+                organization: organization,
+                initialGoal: true)));
+
 class PlanningHome extends StatefulWidget {
   const PlanningHome(
       {super.key,
@@ -32,12 +47,14 @@ class PlanningHome extends StatefulWidget {
       required this.pilot,
       this.templates,
       this.organization,
-      this.initialKind});
+      this.initialKind,
+      this.initialGoal = false});
   final PlanningStore store;
   final PilotStore pilot;
   final TemplateStore? templates;
   final OrganizationStore? organization;
   final WorkKind? initialKind;
+  final bool initialGoal;
   @override
   State<PlanningHome> createState() => _PlanningHomeState();
 }
@@ -100,6 +117,11 @@ class _PlanningHomeState extends State<PlanningHome> {
         final item = await _editDefinition(null, widget.initialKind);
         if (mounted)
           Navigator.pop(context, item == null ? null : _selectable(item));
+      } else if (widget.initialGoal && !_openedInitialEditor) {
+        _openedInitialEditor = true;
+        final item = await _editGoal();
+        if (mounted)
+          Navigator.pop(context, item == null ? null : _selectableGoal(item));
       }
     } catch (error) {
       if (!mounted || generation != _generation) return;
@@ -531,7 +553,12 @@ class _PlanningHomeState extends State<PlanningHome> {
     title.dispose();
   }
 
-  Future<void> _editGoal([Goal? original]) async {
+  SelectableObject _selectableGoal(Goal goal) => SelectableObject(
+      ref: ObjectRef(OrganizationKind.goal, goal.id),
+      title: goal.title,
+      subtitle: goal.description);
+
+  Future<Goal?> _editGoal([Goal? original]) async {
     final title = TextEditingController(text: original?.title);
     final description = TextEditingController(text: original?.description);
     final parents = [...?original?.parentIds];
@@ -543,6 +570,7 @@ class _PlanningHomeState extends State<PlanningHome> {
     final id = original?.id ?? newId();
     var assignment =
         organization.assignmentFor(ObjectRef(OrganizationKind.goal, id));
+    Goal? result;
     await _editor(
         heading: original == null ? 'New goal' : 'Edit goal',
         fields: (update) => [
@@ -574,14 +602,78 @@ class _PlanningHomeState extends State<PlanningHome> {
                     if (picked != null) update(() => target = picked);
                   }),
               const Text('Parent goals'),
-              _choices(
-                  goals
-                      .where((g) => g.id != original?.id)
-                      .map((g) => (g.id, g.title)),
-                  parents,
-                  update),
+              if (widget.organization != null)
+                OutlinedButton(
+                    onPressed: () async {
+                      final chosen = await showObjectSelector(context,
+                          objects: goals
+                              .where((g) => g.id != id)
+                              .map(_selectableGoal)
+                              .toList(),
+                          organization: organization,
+                          title: 'Select parent goals',
+                          allowedKinds: {OrganizationKind.goal},
+                          selected: parents
+                              .map((id) => ObjectRef(OrganizationKind.goal, id))
+                              .toSet(), onCreate: (_) async {
+                        final goal = await _editGoal();
+                        if (goal == null) return null;
+                        if (mounted) await _refresh();
+                        return _selectableGoal(goal);
+                      });
+                      if (chosen != null && mounted)
+                        update(() {
+                          parents
+                            ..clear()
+                            ..addAll(chosen.map((ref) => ref.id));
+                        });
+                    },
+                    child: Text(parents.isEmpty
+                        ? 'Select parent goals'
+                        : goals
+                            .where((g) => parents.contains(g.id))
+                            .map((g) => g.title)
+                            .join(', ')))
+              else
+                _choices(
+                    goals
+                        .where((g) => g.id != original?.id)
+                        .map((g) => (g.id, g.title)),
+                    parents,
+                    update),
               const Text('Contributing tasks'),
-              _choices(tasks.map((t) => (t.id, t.title)), linkedTasks, update),
+              if (widget.organization != null)
+                OutlinedButton(
+                    onPressed: () async {
+                      final chosen = await showObjectSelector(context,
+                          objects: tasks
+                              .map((t) => SelectableObject(
+                                  ref: ObjectRef(OrganizationKind.task, t.id),
+                                  title: t.title,
+                                  subtitle: t.description))
+                              .toList(),
+                          organization: organization,
+                          title: 'Select contributing tasks',
+                          allowedKinds: {OrganizationKind.task},
+                          selected: linkedTasks
+                              .map((id) => ObjectRef(OrganizationKind.task, id))
+                              .toSet());
+                      if (chosen != null && mounted)
+                        update(() {
+                          linkedTasks
+                            ..clear()
+                            ..addAll(chosen.map((ref) => ref.id));
+                        });
+                    },
+                    child: Text(linkedTasks.isEmpty
+                        ? 'Select tasks'
+                        : tasks
+                            .where((t) => linkedTasks.contains(t.id))
+                            .map((t) => t.title)
+                            .join(', ')))
+              else
+                _choices(
+                    tasks.map((t) => (t.id, t.title)), linkedTasks, update),
               const Text('Criteria'),
               for (var i = 0; i < criteria.length; i++)
                 ListTile(
@@ -607,7 +699,7 @@ class _PlanningHomeState extends State<PlanningHome> {
                   }),
             ],
         save: () async {
-          await widget.store.saveGoal(Goal(
+          final item = Goal(
               id: id,
               title: title.text.trim(),
               description: description.text.trim(),
@@ -616,11 +708,14 @@ class _PlanningHomeState extends State<PlanningHome> {
               milestone: milestone,
               targetAt: target,
               criteria: criteria,
-              completed: completed));
+              completed: completed);
+          await widget.store.saveGoal(item);
           await widget.organization?.saveAssignment(assignment);
+          result = item;
         });
     title.dispose();
     description.dispose();
+    return result;
   }
 
   Future<GoalCriterion?> _criterion(
