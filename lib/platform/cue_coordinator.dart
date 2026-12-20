@@ -29,14 +29,16 @@ class CueCoordinator {
           if (interval != null && interval > 0) {
             final period = Duration(minutes: interval);
             if (!at.isAfter(now)) {
-              final n = now.difference(at).inMilliseconds ~/
-                  period.inMilliseconds + 1;
+              final n =
+                  now.difference(at).inMilliseconds ~/ period.inMilliseconds +
+                      1;
               at = at.add(period * n);
             }
             for (var i = 0; i < 100; i++) {
               final occurrence = at.add(period * i);
               if (occurrence.isAfter(now.add(const Duration(days: 1)))) break;
-              desired[_id('${reminder.id}: ${occurrence.millisecondsSinceEpoch}')] =
+              desired[_id(
+                      '${reminder.id}: ${occurrence.millisecondsSinceEpoch}')] =
                   (occurrence, reminder.title);
             }
           } else if (at.isAfter(now)) {
@@ -44,8 +46,10 @@ class CueCoordinator {
           }
         }
         for (final session in await store.sessions()) {
-          if (session.mode == 'break' && session.endedAt == null &&
-              session.plannedEnd != null && session.plannedEnd!.isAfter(now)) {
+          if (session.mode == 'break' &&
+              session.endedAt == null &&
+              session.plannedEnd != null &&
+              session.plannedEnd!.isAfter(now)) {
             desired[_id('break:${session.id}')] =
                 (session.plannedEnd!, 'Break ended. Ready to resume?');
           }
