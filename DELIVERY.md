@@ -1,6 +1,6 @@
 # Flutter build and release plan
 
-This is the proposed delivery configuration for implementation. Repository automation still needs to be installed and exercised.
+The pilot has a Flutter Android Docker builder and GitHub Actions verification workflow. Remote execution and signed distribution are verified separately.
 
 ## Reproducible environment
 
@@ -12,11 +12,18 @@ Mount only the application checkout. Exclude personal data, secrets, signing fil
 
 | Event | Checks and result |
 |---|---|
+| Push to a feature, fix, experiment, test, or documentation branch | Run the same verification and produce a downloadable debug preview before integration, even when pull request access is unavailable. |
 | Pull request into `codex` | Read-only checkout, format check, Flutter analysis, unit and widget tests, migration checks and debug APK build. Attach reports to the revision. Keep signing and publishing credentials out of pull request jobs. |
 | Push to `codex` | Test the integrated revision, produce a short-lived preview APK and record SHA, version and checksum. Exercise a disposable profile on the device. |
-| Owner promotion to `main` | A future workflow triggered by the owner's push validates the merged SHA, builds versioned artifacts and publishes only enabled destinations. Its token has read-only repository access. No branch writes. |
+| Owner promotion to `main` | Validate the merged SHA and stage a distinct ARM64 debug artifact with its revision and checksum. Retain it for 30 days. A future protected workflow will sign and publish production releases only after signing and distribution are configured. The current token has read-only repository access. No branch writes. |
 
 Pin external actions to reviewed commit SHAs. Cancel obsolete verification jobs, serialize deployments and prevent an older run replacing a newer release. Use protected release environments and narrowly scoped credentials. Keep the previous successful artifact and deployment manifest. If verification fails, retain the previous deployment and report the failing revision.
+
+## Download a staged APK
+
+Open the repository's Actions tab, select the successful Flutter Android workflow run for the intended commit, and download the artifact. Topic branches and `codex` produce `android-debug-preview-<sha>-attempt-<n>`. An owner push to `main` produces `android-debug-release-staging-<sha>-attempt-<n>`. Each contains `tms-preview.apk`, `SHA256SUMS` and `build-info.txt`. The metadata identifies its architecture, commit, builder and debug signing.
+
+These APKs use debug signing. Runners have separate disposable debug keys, so installing a later preview over an earlier install can fail Android's signature check. Use a disposable profile and test data. Production signing and its protected release environment are future configuration, with no signing secrets in this workflow or repository. The debug artifact staged after an owner promotion is not a signed production release or an automatic phone update.
 
 ## Delivery channels
 
