@@ -35,7 +35,9 @@ class _DeviceSettingsState extends State<DeviceSettings>
     if (state == AppLifecycleState.resumed && mounted) {
       // The application lifecycle already reconciles cues; only re-read
       // capabilities here so permission dialogs immediately update this page.
-      setState(() => status = widget.device.capabilities());
+      setState(() {
+        status = widget.device.capabilities();
+      });
     }
   }
 
@@ -46,7 +48,10 @@ class _DeviceSettingsState extends State<DeviceSettings>
       await widget.onRefresh?.call();
     } finally {
       _refreshing = false;
-      if (mounted) setState(() => status = widget.device.capabilities());
+      if (mounted)
+        setState(() {
+          status = widget.device.capabilities();
+        });
     }
   }
 
