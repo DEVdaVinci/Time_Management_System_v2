@@ -1,0 +1,342 @@
+import 'dart:convert';
+
+import 'package:sqflite/sqflite.dart';
+
+import '../domain/alarm_settings.dart';
+import '../domain/pilot_store.dart';
+import '../domain/planning.dart';
+import '../domain/review.dart';
+import '../domain/templates.dart';
+
+class BackupSummary {
+  BackupSummary(this.createdAt, this.schemaVersion, Map<String, int> tables)
+      : tables = Map.unmodifiable(tables);
+  final DateTime createdAt;
+  final int schemaVersion;
+  final Map<String, int> tables;
+  int get recordCount => tables.values.fold(0, (sum, count) => sum + count);
+}
+
+class BackupRefreshException implements Exception {
+  const BackupRefreshException();
+}
+
+/// Logical backup of one complete application database.
+class BackupStore {
+  BackupStore.on(this._db, {this.onRestored});
+  final Database _db;
+  final void Function()? onRestored;
+
+  static const maxBytes = 32 * 1024 * 1024;
+  static const _format = 'tms.sqlite.logical';
+
+  Future<String> exportJson() => _db.transaction((tx) async {
+        final schema = await _schema(tx);
+        await _checkIntegrity(tx);
+        final tables = <String, List<Row>>{};
+        for (final name in schema.keys) {
+          tables[name] = await tx.query(name);
+        }
+        final text = jsonEncode({
+          'format': _format,
+          'formatVersion': 1,
+          'schemaVersion': await _version(tx),
+          'createdAt': DateTime.now().toUtc().toIso8601String(),
+          'tables': tables,
+        });
+        _checkSize(text);
+        return text;
+      });
+
+  /// Validates the selected document without changing the database.
+  Future<BackupSummary> inspect(String text) {
+    final backup = _decode(text);
+    return _db.transaction((tx) async {
+      await _validate(tx, backup);
+      return backup.summary;
+    });
+  }
+
+  /// Replaces all app records atomically. Call only after explicit confirmation.
+  Future<void> restoreJson(String text) async {
+    final backup = _decode(text);
+    await _db.transaction((tx) async {
+      final schema = await _validate(tx, backup);
+      final orders = await _dependencyOrder(tx, schema.keys);
+      for (final name in orders.reversed) {
+        await tx.delete(name);
+      }
+      for (final name in orders) {
+        for (final row in backup.tables[name]!) {
+          await tx.insert(name, row,
+              conflictAlgorithm: ConflictAlgorithm.abort);
+        }
+      }
+      await _checkIntegrity(tx);
+    });
+    try {
+      onRestored?.call();
+    } catch (_) {
+      throw const BackupRefreshException();
+    }
+  }
+
+  void _checkSize(String text) {
+    if (text.length > maxBytes || utf8.encode(text).length > maxBytes) {
+      throw const FormatException('Backup exceeds the 32 MiB limit.');
+    }
+  }
+
+  _Backup _decode(String text) {
+    _checkSize(text);
+    final decoded = jsonDecode(text);
+    if (decoded is! Map ||
+        decoded['format'] != _format ||
+        decoded['formatVersion'] != 1 ||
+        decoded['schemaVersion'] is! int ||
+        decoded['createdAt'] is! String ||
+        decoded['tables'] is! Map) {
+      throw const FormatException('Unsupported Time Management backup.');
+    }
+    final date = DateTime.tryParse(decoded['createdAt'] as String);
+    if (date == null) {
+      throw const FormatException('Invalid backup creation date.');
+    }
+    final tables = <String, List<Row>>{};
+    for (final entry in (decoded['tables'] as Map).entries) {
+      if (entry.key is! String || entry.value is! List) {
+        throw const FormatException('Invalid backup table.');
+      }
+      final rows = <Row>[];
+      for (final row in entry.value as List) {
+        if (row is! Map || row.keys.any((key) => key is! String)) {
+          throw const FormatException('Invalid backup record.');
+        }
+        rows.add(row.cast<String, Object?>());
+      }
+      tables[entry.key as String] = rows;
+    }
+    return _Backup(date, decoded['schemaVersion'] as int, tables);
+  }
+
+  Future<int> _version(DatabaseExecutor tx) async =>
+      (await tx.rawQuery('PRAGMA user_version')).single.values.single as int;
+
+  Future<Map<String, List<Row>>> _schema(DatabaseExecutor tx) async {
+    final records = await tx.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name");
+    final result = <String, List<Row>>{};
+    for (final record in records) {
+      final name = record['name'] as String;
+      if (name.startsWith('sqlite_') || name == 'android_metadata') continue;
+      if (!RegExp(r'^[A-Za-z_][A-Za-z0-9_]*$').hasMatch(name)) {
+        throw StateError('Unsupported database table name.');
+      }
+      result[name] = await tx.rawQuery('PRAGMA table_info("$name")');
+    }
+    return result;
+  }
+
+  Future<Map<String, List<Row>>> _validate(
+      DatabaseExecutor tx, _Backup backup) async {
+    if (backup.version != await _version(tx)) {
+      throw const FormatException(
+          'Backup schema differs from this version of the app.');
+    }
+    final schema = await _schema(tx);
+    if (backup.tables.length != schema.length ||
+        !schema.keys.every(backup.tables.containsKey)) {
+      throw const FormatException('Backup does not match the app tables.');
+    }
+    for (final entry in schema.entries) {
+      final columns = entry.value;
+      for (final row in backup.tables[entry.key]!) {
+        if (row.length != columns.length ||
+            !columns.every((column) => row.containsKey(column['name']))) {
+          throw FormatException('Unexpected fields in ${entry.key}.');
+        }
+        for (final column in columns) {
+          final value = row[column['name']];
+          final type = (column['type'] as String).toUpperCase();
+          if (value == null) {
+            if (column['notnull'] == 1 || (column['pk'] as int) != 0) {
+              throw FormatException('Missing required field in ${entry.key}.');
+            }
+          } else if (!(type == 'TEXT' && value is String ||
+              type == 'INTEGER' && value is int ||
+              type == 'REAL' && value is num && value.isFinite)) {
+            throw FormatException('Invalid data type in ${entry.key}.');
+          }
+        }
+        _validateRecord(entry.key, row);
+      }
+    }
+    final definitions = backup.tables['work_definitions'];
+    if (definitions != null) {
+      WorkGraph(definitions
+              .map((row) => WorkDefinition.fromRow(_payload(row)))
+              .toList())
+          .validate();
+    }
+    final goals = backup.tables['goals'];
+    if (goals != null) {
+      GoalGraph(
+        goals.map((row) => Goal.fromRow(_payload(row))).toList(),
+        (backup.tables['tasks'] ?? []).map(_task).toList(),
+      ).validate();
+    }
+    return schema;
+  }
+
+  Row _payload(Row row) =>
+      (jsonDecode(row['payload'] as String) as Map).cast<String, Object?>();
+
+  PilotTask _task(Row row) {
+    final steps = (jsonDecode(row['steps'] as String) as List)
+        .map((value) =>
+            PilotStep.fromRow((value as Map).cast<String, Object?>()))
+        .toList();
+    final ids = steps.map((step) => step.id).toSet();
+    if (ids.length != steps.length) {
+      throw const FormatException('Backup task contains duplicate actions.');
+    }
+    for (final step in steps) {
+      final seen = {step.id};
+      var parent = step.parentId;
+      while (parent != null) {
+        if (!ids.contains(parent) || !seen.add(parent)) {
+          throw const FormatException('Invalid backup action hierarchy.');
+        }
+        parent = steps.firstWhere((item) => item.id == parent).parentId;
+      }
+    }
+    return PilotTask(
+      id: row['id'] as String,
+      title: row['title'] as String,
+      description: row['description'] as String,
+      purpose: row['purpose'] as String,
+      priority: row['priority'] as int,
+      dueAt: maybeTime(row['dueAt']),
+      completed: flag(row['completed']),
+      archived: flag(row['archived']),
+      category: row['category'] as String,
+      tags: (jsonDecode(row['tags'] as String) as List).cast<String>().toList(),
+      steps: steps,
+      actionCompletion: flag(row['actionCompletion']),
+    );
+  }
+
+  void _validateRecord(String table, Row row) {
+    try {
+      switch (table) {
+        case 'tasks':
+          _task(row);
+          break;
+        case 'captures':
+          PilotCapture.fromRow(row);
+          break;
+        case 'blocks':
+          final block = PilotBlock.fromRow(row);
+          validateInterval(block.start, block.end,
+              latestStart: block.latestStart, latestEnd: block.latestEnd);
+          break;
+        case 'logs':
+          final log = PilotLog.fromRow(row);
+          validateInterval(log.start, log.end,
+              latestStart: log.latestStart,
+              latestEnd: log.latestEnd,
+              fixedSeconds: log.fixedDurationSeconds);
+          break;
+        case 'sessions':
+          PilotSession.fromRow(row);
+          break;
+        case 'checkins':
+          PilotCheckIn.fromRow(row);
+          break;
+        case 'reminders':
+          PilotReminder.fromRow(row);
+          break;
+        case 'work_definitions':
+          WorkDefinition.fromRow(_payload(row));
+          break;
+        case 'goals':
+          Goal.fromRow(_payload(row));
+          break;
+        case 'life_periods':
+          LifePeriod.fromRow(_payload(row));
+          break;
+        case 'focus_lists':
+          FocusList.fromRow(_payload(row));
+          break;
+        case 'routine_templates':
+          RoutineTemplate.fromRow(_payload(row));
+          break;
+        case 'repeat_rules':
+          final rule = RepeatRule.fromRow(_payload(row));
+          rule.expand(rule.startDay, rule.startDay);
+          break;
+        case 'review_settings':
+          ReviewSettings.fromRow(_payload(row));
+          break;
+        case 'log_assessments':
+          LogAssessment.fromRow(_payload(row));
+          break;
+        case 'state_samples':
+          StateSample.fromRow(_payload(row));
+          break;
+        case 'alarm_rules':
+          AlarmRule.fromRow(_payload(row)).validate();
+          break;
+        case 'checkin_settings':
+          for (final question in jsonDecode(row['payload'] as String) as List) {
+            CheckInQuestion.fromRow((question as Map).cast<String, Object?>());
+          }
+          break;
+        case 'configurable_checkins':
+          ConfigurableCheckIn.fromRow(_payload(row));
+          break;
+        default:
+          if (row.containsKey('payload')) jsonDecode(row['payload'] as String);
+      }
+    } catch (_) {
+      throw FormatException('Invalid record contents in $table.');
+    }
+  }
+
+  /// Parent tables are imported first, then children. Reverse for replacement.
+  Future<List<String>> _dependencyOrder(
+      DatabaseExecutor tx, Iterable<String> names) async {
+    final dependencies = <String, Set<String>>{};
+    for (final name in names) {
+      final keys = await tx.rawQuery('PRAGMA foreign_key_list("$name")');
+      dependencies[name] = keys.map((row) => row['table'] as String).toSet();
+    }
+    final result = <String>[];
+    while (result.length < dependencies.length) {
+      final ready = dependencies.keys.where((name) =>
+          !result.contains(name) && dependencies[name]!.every(result.contains));
+      if (ready.isEmpty) throw StateError('Unsupported cyclic schema.');
+      result.addAll(ready.toList());
+    }
+    return result;
+  }
+
+  Future<void> _checkIntegrity(DatabaseExecutor tx) async {
+    final integrity = await tx.rawQuery('PRAGMA integrity_check');
+    final foreignKeys = await tx.rawQuery('PRAGMA foreign_key_check');
+    if (integrity.length != 1 ||
+        integrity.single.values.single != 'ok' ||
+        foreignKeys.isNotEmpty) {
+      throw StateError('Database integrity check failed.');
+    }
+  }
+}
+
+class _Backup {
+  _Backup(this.createdAt, this.version, this.tables);
+  final DateTime createdAt;
+  final int version;
+  final Map<String, List<Row>> tables;
+  BackupSummary get summary => BackupSummary(createdAt, version,
+      tables.map((name, rows) => MapEntry(name, rows.length)));
+}
