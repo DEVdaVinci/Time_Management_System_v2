@@ -254,7 +254,9 @@ class _PilotHomeState extends State<PilotHome> {
     final now = DateTime.now();
     final session = _currentSession;
     final current = _blocks
-        .where((block) => !now.isBefore(block.start) && now.isBefore(block.end))
+        .where((block) =>
+            !now.isBefore(block.start) &&
+            now.isBefore(block.latestEnd ?? block.end))
         .toList();
     final upcoming = _blocks
         .where((block) =>
@@ -297,6 +299,11 @@ class _PilotHomeState extends State<PilotHome> {
               if (session?.plannedEnd != null)
                 Text(_remaining(session!.plannedEnd!, now),
                     style: Theme.of(context).textTheme.headlineMedium),
+              if (current.isNotEmpty)
+                Text(current
+                    .map((block) => block.contextLabel)
+                    .toSet()
+                    .join(' · ')),
               if (session != null)
                 Text('Started at ${_time(session.startedAt)}'),
               if (session == null &&
@@ -921,9 +928,11 @@ class _PilotHomeState extends State<PilotHome> {
           child: ListTile(
         leading: const Icon(Icons.schedule),
         title: Text(_title(block.taskId)),
-        subtitle: Text(block.latestStart == null && block.latestEnd == null
-            ? _range(block.start, block.end)
-            : 'Start ${_range(block.start, block.latestStart ?? block.start)} · End ${_range(block.end, block.latestEnd ?? block.end)}'),
+        subtitle: Text(
+            '${block.contextLabel}${block.unrestricted ? ' · Free choice' : ''}\n' +
+                (block.latestStart == null && block.latestEnd == null
+                    ? _range(block.start, block.end)
+                    : 'Start ${_range(block.start, block.latestStart ?? block.start)} · End ${_range(block.end, block.latestEnd ?? block.end)}')),
         onTap: () => _editBlock(block: block),
       ));
 
@@ -983,13 +992,91 @@ class _PilotHomeState extends State<PilotHome> {
           const SnackBar(content: Text('End must follow start.')));
       return;
     }
+    var contextLabel = block?.contextLabel ?? 'Work';
+    final allowedTasks = {...?block?.allowedTaskIds};
+    final allowedCategories = {...?block?.allowedCategories};
+    final categories = _tasks
+        .map((task) => task.category)
+        .where((category) => category.isNotEmpty)
+        .toSet()
+        .union(allowedCategories)
+        .toList()
+      ..sort();
+    var unrestricted = block?.unrestricted ?? false;
+    final approved = await showDialog<bool>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+            builder: (context, local) => AlertDialog(
+                  title: const Text('Schedule context'),
+                  content: SizedBox(
+                      width: 400,
+                      child: SingleChildScrollView(
+                          child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                            TextFormField(
+                                initialValue: contextLabel,
+                                decoration: const InputDecoration(
+                                    labelText: 'Context label',
+                                    hintText:
+                                        'Work, Free time, Morning routine…'),
+                                onChanged: (value) =>
+                                    local(() => contextLabel = value.trim())),
+                            SwitchListTile(
+                                title: const Text('Allow any activity'),
+                                subtitle: const Text(
+                                    'Use for unrestricted free time.'),
+                                value: unrestricted,
+                                onChanged: (value) =>
+                                    local(() => unrestricted = value)),
+                            if (!unrestricted) ...[
+                              const Text('Additional allowed tasks'),
+                              for (final task in _tasks.where((task) =>
+                                  task.id != id &&
+                                  (!task.archived ||
+                                      allowedTasks.contains(task.id))))
+                                CheckboxListTile(
+                                    title: Text(task.title),
+                                    value: allowedTasks.contains(task.id),
+                                    onChanged: (value) => local(() =>
+                                        value == true
+                                            ? allowedTasks.add(task.id)
+                                            : allowedTasks.remove(task.id))),
+                              const Text('Allowed categories'),
+                              for (final category in categories)
+                                CheckboxListTile(
+                                    title: Text(category),
+                                    value: allowedCategories.contains(category),
+                                    onChanged: (value) => local(() => value ==
+                                            true
+                                        ? allowedCategories.add(category)
+                                        : allowedCategories.remove(category))),
+                            ],
+                          ]))),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: const Text('Cancel')),
+                    FilledButton(
+                        onPressed: contextLabel.isEmpty
+                            ? null
+                            : () => Navigator.pop(context, true),
+                        child: const Text('Save time block')),
+                  ],
+                )));
+    if (approved != true || !mounted) return;
     await _perform(() => _store.saveBlock(PilotBlock(
         id: block?.id ?? newId(),
         taskId: id,
         start: date,
         end: end,
         latestStart: latestStart,
-        latestEnd: latestEnd)));
+        latestEnd: latestEnd,
+        contextLabel: contextLabel,
+        allowedTaskIds: allowedTasks.toList(),
+        allowedCategories: allowedCategories.toList(),
+        unrestricted: unrestricted)));
   }
 
   Widget _logPage() {

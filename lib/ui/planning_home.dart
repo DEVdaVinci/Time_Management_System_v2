@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../data/planning_store.dart';
+import '../data/template_store.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/planning.dart';
+import '../domain/templates.dart';
 
 class PlanningHome extends StatefulWidget {
-  const PlanningHome({super.key, required this.store, required this.pilot});
+  const PlanningHome(
+      {super.key, required this.store, required this.pilot, this.templates});
   final PlanningStore store;
   final PilotStore pilot;
+  final TemplateStore? templates;
   @override
   State<PlanningHome> createState() => _PlanningHomeState();
 }
@@ -18,6 +22,7 @@ class _PlanningHomeState extends State<PlanningHome> {
   List<LifePeriod> periods = [];
   List<FocusList> focusLists = [];
   List<PilotTask> tasks = [];
+  List<RoutineTemplate> routines = [];
   StreamSubscription<void>? _planningSub, _pilotSub;
   int _generation = 0;
   bool _loading = true;
@@ -46,6 +51,8 @@ class _PlanningHomeState extends State<PlanningHome> {
       final nextPeriods = await widget.store.periods();
       final nextFocus = await widget.store.focusLists();
       final nextTasks = await widget.pilot.tasks();
+      final nextRoutines =
+          await widget.templates?.templates() ?? <RoutineTemplate>[];
       if (!mounted || generation != _generation) return;
       setState(() {
         definitions = nextDefinitions;
@@ -53,6 +60,7 @@ class _PlanningHomeState extends State<PlanningHome> {
         periods = nextPeriods;
         focusLists = nextFocus;
         tasks = nextTasks;
+        routines = nextRoutines;
         _loading = false;
         _error = null;
       });
@@ -116,6 +124,11 @@ class _PlanningHomeState extends State<PlanningHome> {
                           trailing: const Icon(Icons.chevron_right))),
               ]),
               _section('Activities & actions', () => _editDefinition(), [
+                if (definitions.any((definition) => !definition.archived))
+                  OutlinedButton.icon(
+                      onPressed: () => _instantiate(),
+                      icon: const Icon(Icons.playlist_add),
+                      label: const Text('Create task from definitions')),
                 for (final definition in definitions)
                   Card(
                       child: ListTile(
@@ -138,7 +151,8 @@ class _PlanningHomeState extends State<PlanningHome> {
                           title: Text(period.title),
                           subtitle: Text(
                               '${_date(period.start)} – ${_date(period.end.subtract(const Duration(days: 1)))}\n'
-                              '${period.goalIds.length} goals · ${period.desiredStates.length} desired states'),
+                              '${period.goalIds.length} goals · ${period.desiredStates.length} desired states'
+                              '${period.templateIds.isEmpty ? '' : '\nRoutines: ${period.templateIds.map((id) => routines.where((routine) => routine.id == id).map((routine) => routine.title).firstOrNull ?? 'Unavailable template').join(', ')}'}'),
                           trailing: const Icon(Icons.chevron_right),
                           onTap: () => _editPeriod(period))),
               ]),
@@ -249,29 +263,51 @@ class _PlanningHomeState extends State<PlanningHome> {
       definitions.where((d) => d.id == id).map((d) => d.title).firstOrNull ??
       id;
 
-  Future<void> _instantiate(WorkDefinition definition) async {
-    final title = TextEditingController(text: definition.title);
-    final needed = <String, WorkDefinition>{};
+  Future<void> _instantiate([WorkDefinition? definition]) async {
+    final title = TextEditingController(text: definition?.title ?? '');
+    final selectedRoots = <String>[if (definition != null) definition.id];
     final map = {for (final d in definitions) d.id: d};
-    void visit(String id) {
-      final item = map[id]!;
-      if (item.alternatives.isNotEmpty) needed[id] = item;
-      for (final child in item.components) {
-        visit(child.childId);
+    final selections = <String, String>{};
+    List<WorkDefinition> needed() {
+      final result = <String, WorkDefinition>{};
+      final visited = <String>{};
+      void visit(String id) {
+        if (!visited.add(id)) return;
+        final item = map[id];
+        if (item == null) return;
+        if (item.alternatives.isNotEmpty) {
+          result[id] = item;
+          final selected = selections[id];
+          if (selected != null && item.alternatives.contains(selected))
+            visit(selected);
+        }
+        for (final child in item.components) {
+          visit(child.childId);
+        }
       }
+
+      for (final root in selectedRoots) {
+        visit(root);
+      }
+      return result.values.toList();
     }
 
-    visit(definition.id);
-    final selections = <String, String>{};
     await _editor(
         heading: 'Create task',
         fields: (update) => [
               _text(title, 'Task title'),
-              for (final slot in needed.values)
+              const Text('Activities and direct Actions'),
+              _choices(
+                  definitions.where((item) => !item.archived).map(
+                      (item) => (item.id, '${item.title} · ${item.kind.name}')),
+                  selectedRoots,
+                  update),
+              for (final slot in needed())
                 DropdownButtonFormField<String>(
                     value: selections[slot.id],
                     decoration: InputDecoration(labelText: slot.title),
                     items: slot.alternatives
+                        .where((id) => map[id]?.archived == false)
                         .map((id) => DropdownMenuItem(
                             value: id, child: Text(_definitionName(id))))
                         .toList(),
@@ -279,8 +315,10 @@ class _PlanningHomeState extends State<PlanningHome> {
                         update(() => selections[slot.id] = value!)),
             ],
         save: () async {
+          if (title.text.trim().isEmpty)
+            throw ArgumentError('Enter a task title.');
           final steps = WorkGraph(definitions)
-              .snapshotSteps([definition.id], selections: selections);
+              .snapshotSteps(selectedRoots, selections: selections);
           await widget.pilot.saveTask(PilotTask(
               id: newId(),
               title: title.text.trim(),
@@ -500,6 +538,7 @@ class _PlanningHomeState extends State<PlanningHome> {
     var parent = original?.parentId;
     final goalIds = [...?original?.goalIds],
         focusIds = [...?original?.focusIds];
+    final templateIds = [...?original?.templateIds];
     final states = [...?original?.desiredStates];
     await _editor(
         heading: original == null ? 'New life period' : 'Edit life period',
@@ -526,6 +565,13 @@ class _PlanningHomeState extends State<PlanningHome> {
               const Text('Focus Lists'),
               _choices(
                   focusLists.map((f) => (f.id, f.title)), focusIds, update),
+              if (widget.templates != null) ...[
+                const Text('Routines and schedule templates'),
+                if (routines.isEmpty)
+                  const Text('Create a schedule template to link it here.'),
+                _choices(routines.map((routine) => (routine.id, routine.title)),
+                    templateIds, update),
+              ],
               const Text('Desired states'),
               for (var i = 0; i < states.length; i++)
                 ListTile(
@@ -558,7 +604,7 @@ class _PlanningHomeState extends State<PlanningHome> {
             goalIds: goalIds,
             focusIds: focusIds,
             desiredStates: states,
-            templateIds: original?.templateIds ?? const [])));
+            templateIds: templateIds)));
     title.dispose();
   }
 

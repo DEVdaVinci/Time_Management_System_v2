@@ -99,7 +99,8 @@ class CalendarGrid extends StatelessWidget {
                                   ))),
                           const SizedBox(height: 3),
                           for (final item in items.take(2))
-                            Text(titleFor(item.taskId),
+                            Text(
+                                '${item.contextLabel == 'Work' ? '' : '${item.contextLabel} · '}${titleFor(item.taskId)}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: Theme.of(context).textTheme.labelSmall),
@@ -246,7 +247,7 @@ class CalendarGrid extends StatelessWidget {
           child: Semantics(
             button: true,
             label:
-                '${titleFor(item.block.taskId)}, ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(item.block.start))} to ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(item.block.latestEnd ?? item.block.end))}',
+                '${item.block.contextLabel}, ${titleFor(item.block.taskId)}, ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(item.block.start))} to ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(item.block.latestEnd ?? item.block.end))}',
             child: Tooltip(
                 message: titleFor(item.block.taskId),
                 child: Material(
@@ -260,7 +261,7 @@ class CalendarGrid extends StatelessWidget {
                         child: Padding(
                             padding: const EdgeInsets.all(3),
                             child: Text(
-                                '${item.block.latestStart != null || item.block.latestEnd != null ? 'Flexible · ' : ''}${titleFor(item.block.taskId)}',
+                                '${item.block.latestStart != null || item.block.latestEnd != null ? 'Flexible · ' : ''}${item.block.contextLabel} · ${titleFor(item.block.taskId)}',
                                 style: Theme.of(context).textTheme.labelSmall,
                                 overflow: TextOverflow.ellipsis,
                                 maxLines: 2))),
