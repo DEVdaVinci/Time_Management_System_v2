@@ -48,10 +48,11 @@ class _DeviceSettingsState extends State<DeviceSettings>
       await widget.onRefresh?.call();
     } finally {
       _refreshing = false;
-      if (mounted)
+      if (mounted) {
         setState(() {
           status = widget.device.capabilities();
         });
+      }
     }
   }
 

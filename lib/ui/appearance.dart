@@ -122,9 +122,10 @@ class _AppearanceHomeState extends State<AppearanceHome> {
       await widget.onSave(next);
       if (mounted) setState(() => value = next);
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('Could not save appearance. Try again.')));
+      }
     } finally {
       if (mounted) setState(() => saving = false);
     }
@@ -153,9 +154,10 @@ class _AppearanceHomeState extends State<AppearanceHome> {
               onChanged: saving
                   ? null
                   : (next) {
-                      if (next != null)
+                      if (next != null) {
                         _change(AppearancePreferences(
                             mode: next, accent: value.accent));
+                      }
                     }),
         const SizedBox(height: 20),
         Text('Color scheme', style: Theme.of(context).textTheme.titleLarge),
@@ -177,9 +179,10 @@ class _AppearanceHomeState extends State<AppearanceHome> {
               onSelected: saving
                   ? null
                   : (selected) {
-                      if (selected)
+                      if (selected) {
                         _change(AppearancePreferences(
                             mode: value.mode, accent: accent));
+                      }
                     },
             ),
         ]),

@@ -331,9 +331,10 @@ class BackupStore {
           ConfigurableCheckIn.fromRow(_payload(row));
           break;
         case 'appearance_preferences':
-          if (row['id'] != 1)
+          if (row['id'] != 1) {
             throw const FormatException(
                 'Invalid appearance preference identity.');
+          }
           AppearancePreferences.fromRow(row);
           break;
         default:
