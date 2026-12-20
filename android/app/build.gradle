@@ -34,6 +34,11 @@ def releaseStorePassword = System.getenv("TMS_STORE_PASSWORD") ?: releasePropert
 def releaseKeyAlias = System.getenv("TMS_KEY_ALIAS") ?: releaseProperties.getProperty("keyAlias")
 def releaseKeyPassword = System.getenv("TMS_KEY_PASSWORD") ?: releaseProperties.getProperty("keyPassword")
 def releaseSigningAvailable = [releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword].every { it }
+def q04Benchmark = System.getenv("TMS_Q04_BENCHMARK") == "1"
+def flutterTarget = (project.findProperty("target") ?: "").toString().replace('\\', '/')
+if (flutterTarget.endsWith("integration_test/q04_device_save_test.dart") && !q04Benchmark) {
+    throw new GradleException("Run Q04 with scripts/q04-device-test.ps1 to protect the normal preview package.")
+}
 
 android {
     namespace = "com.devdavinci.time_management_system"
@@ -77,6 +82,24 @@ android {
                 signingConfig = signingConfigs.release
             }
         }
+    }
+
+    // The opt-in test flavor has a separate APK output and installation ID.
+    // Leave the existing preview and release build entrypoints untouched.
+    if (q04Benchmark) {
+        flavorDimensions += "deviceTest"
+        productFlavors {
+            benchmark {
+                dimension = "deviceTest"
+                applicationIdSuffix = ".benchmark"
+            }
+        }
+    }
+}
+
+if (q04Benchmark) {
+    androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) { variant ->
+        variant.enable = false
     }
 }
 
