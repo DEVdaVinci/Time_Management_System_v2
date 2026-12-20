@@ -3,13 +3,20 @@ import '../data/template_store.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/templates.dart';
 import '../domain/calendar_time.dart';
+import '../data/organization_store.dart';
+import 'object_selector.dart';
 
 class TemplateHome extends StatefulWidget {
   const TemplateHome(
-      {super.key, required this.store, required this.pilot, this.zoneId});
+      {super.key,
+      required this.store,
+      required this.pilot,
+      this.zoneId,
+      this.organization});
   final TemplateStore store;
   final PilotStore pilot;
   final String? zoneId;
+  final OrganizationStore? organization;
   @override
   State<TemplateHome> createState() => _TemplateHomeState();
 }
@@ -20,6 +27,7 @@ class _TemplateHomeState extends State<TemplateHome> {
   List<PilotTask> tasks = [];
   List<PilotBlock> blocks = [];
   bool loading = true;
+  OrganizationSnapshot? organization;
   @override
   void initState() {
     super.initState();
@@ -32,12 +40,14 @@ class _TemplateHomeState extends State<TemplateHome> {
       final b = await widget.store.rules();
       final c = await widget.pilot.tasks();
       final d = await widget.pilot.blocks();
+      final taxonomy = await widget.organization?.snapshot();
       if (mounted) {
         setState(() {
           templates = a;
           rules = b;
           tasks = c;
           blocks = d;
+          organization = taxonomy;
           loading = false;
         });
       }
@@ -123,7 +133,8 @@ class _TemplateHomeState extends State<TemplateHome> {
     final result = await Navigator.push<RoutineTemplate>(
         context,
         MaterialPageRoute(
-            builder: (_) => _TemplateEditor(original: original, tasks: tasks)));
+            builder: (_) => _TemplateEditor(
+                original: original, tasks: tasks, organization: organization)));
     if (result != null) await _run(() => widget.store.saveTemplate(result));
   }
 
@@ -132,7 +143,10 @@ class _TemplateHomeState extends State<TemplateHome> {
         context,
         MaterialPageRoute(
             builder: (_) => _ApplyTemplate(
-                template: template, tasks: tasks, zoneId: widget.zoneId)));
+                template: template,
+                tasks: tasks,
+                zoneId: widget.zoneId,
+                organization: organization)));
     if (result != null) {
       final saved = await _run(() => widget.store.apply(result));
       if (mounted && saved) _message('Schedule template saved.');
@@ -144,7 +158,10 @@ class _TemplateHomeState extends State<TemplateHome> {
         context,
         MaterialPageRoute(
             builder: (_) => _RepeatEditor(
-                original: original, tasks: tasks, zoneId: widget.zoneId)));
+                original: original,
+                tasks: tasks,
+                zoneId: widget.zoneId,
+                organization: organization)));
     if (result != null) {
       await _run(() async {
         await widget.store.saveRule(result);
@@ -190,9 +207,11 @@ class _TemplateHomeState extends State<TemplateHome> {
 }
 
 class _TemplateEditor extends StatefulWidget {
-  const _TemplateEditor({required this.original, required this.tasks});
+  const _TemplateEditor(
+      {required this.original, required this.tasks, this.organization});
   final RoutineTemplate? original;
   final List<PilotTask> tasks;
+  final OrganizationSnapshot? organization;
   @override
   State<_TemplateEditor> createState() => _TemplateEditorState();
 }
@@ -297,7 +316,16 @@ class _TemplateEditorState extends State<_TemplateEditor> {
                         title: const Text('Specific task'),
                         value: specific,
                         onChanged: (value) => local(() => specific = value)),
-                    if (specific)
+                    if (specific && widget.organization != null)
+                      _TaskPicker(
+                          label: 'Task',
+                          tasks: widget.tasks
+                              .where((t) => !t.archived || t.id == taskId)
+                              .toList(),
+                          organization: widget.organization!,
+                          selected: taskId,
+                          onChanged: (value) => local(() => taskId = value))
+                    else if (specific)
                       DropdownButtonFormField<String>(
                           value: widget.tasks.any((task) => task.id == taskId)
                               ? taskId
@@ -309,7 +337,32 @@ class _TemplateEditorState extends State<_TemplateEditor> {
                                   value: task.id, child: Text(task.title)))
                               .toList(),
                           onChanged: (v) => local(() => taskId = v)),
-                    if (!specific)
+                    if (!specific && widget.organization != null)
+                      ListTile(
+                          title: const Text('Eligible category'),
+                          subtitle: Text(
+                              category.isEmpty ? 'Any category' : category),
+                          trailing: const Icon(Icons.arrow_drop_down),
+                          onTap: () async {
+                            final org = widget.organization!;
+                            final options = <String, String>{
+                              for (final t in widget.tasks
+                                  .where((t) => t.category.isNotEmpty))
+                                t.category: t.category,
+                              for (final c in org.categories)
+                                c.title: org.categoryPath(c.id)
+                            };
+                            final choice = await showNamedOption(context,
+                                title: 'Eligible category',
+                                options: options.entries
+                                    .map((e) => (e.key, e.value))
+                                    .toList(),
+                                selected: category,
+                                clearLabel: 'Any category');
+                            if (choice != null && context.mounted)
+                              local(() => category = choice);
+                          })
+                    else if (!specific)
                       TextFormField(
                           initialValue: category,
                           decoration: const InputDecoration(
@@ -394,12 +447,64 @@ String _slotTitle(TemplateSlot slot, List<PilotTask> tasks) =>
             ? 'Any eligible task'
             : 'Category: ${slot.category}';
 
+class _TaskPicker extends StatelessWidget {
+  const _TaskPicker(
+      {required this.label,
+      required this.tasks,
+      required this.organization,
+      required this.selected,
+      required this.onChanged,
+      this.allowClear = false});
+  final String label;
+  final List<PilotTask> tasks;
+  final OrganizationSnapshot organization;
+  final String? selected;
+  final ValueChanged<String?> onChanged;
+  final bool allowClear;
+  @override
+  Widget build(BuildContext context) => ListTile(
+      title: Text(label),
+      subtitle: Text(tasks
+              .where((t) => t.id == selected)
+              .map((t) => t.title)
+              .firstOrNull ??
+          (allowClear ? 'Skip' : 'Choose task')),
+      trailing: allowClear && selected != null
+          ? IconButton(
+              tooltip: 'Skip slot',
+              onPressed: () => onChanged(null),
+              icon: const Icon(Icons.clear))
+          : const Icon(Icons.arrow_drop_down),
+      onTap: () async {
+        final result = await showObjectSelector(context,
+            title: 'Select task',
+            objects: [
+              for (final task in tasks)
+                SelectableObject(
+                    ref: ObjectRef(OrganizationKind.task, task.id),
+                    title: task.title,
+                    subtitle: task.description)
+            ],
+            organization: organization,
+            allowedKinds: {OrganizationKind.task},
+            multiple: false,
+            selected: {
+              if (selected != null) ObjectRef(OrganizationKind.task, selected!)
+            });
+        if (result != null && context.mounted) onChanged(result.single.id);
+      });
+}
+
 class _ApplyTemplate extends StatefulWidget {
   const _ApplyTemplate(
-      {required this.template, required this.tasks, this.zoneId});
+      {required this.template,
+      required this.tasks,
+      this.zoneId,
+      this.organization});
   final RoutineTemplate template;
   final List<PilotTask> tasks;
   final String? zoneId;
+  final OrganizationSnapshot? organization;
   @override
   State<_ApplyTemplate> createState() => _ApplyTemplateState();
 }
@@ -469,26 +574,42 @@ class _ApplyTemplateState extends State<_ApplyTemplate> {
           for (var index = 0; index < slots.length; index++) ...[
             Row(children: [
               Expanded(
-                  child: DropdownButtonFormField<String>(
-                      value: selections[slots[index].id],
-                      decoration: InputDecoration(
-                          labelText:
-                              '${_slotTitle(slots[index], widget.tasks)} · ${slots[index].required ? 'Required' : 'Optional'}'),
-                      items: [
-                        if (!slots[index].required)
-                          const DropdownMenuItem(
-                              value: '', child: Text('Skip')),
-                        ...widget.tasks.where(slots[index].accepts).map(
-                            (task) => DropdownMenuItem(
-                                value: task.id, child: Text(task.title))),
-                      ],
-                      onChanged: (value) => setState(() {
-                            if (value == null || value.isEmpty) {
-                              selections.remove(slots[index].id);
-                            } else {
-                              selections[slots[index].id] = value;
-                            }
-                          }))),
+                  child: widget.organization != null
+                      ? _TaskPicker(
+                          label:
+                              '${_slotTitle(slots[index], widget.tasks)} · ${slots[index].required ? 'Required' : 'Optional'}',
+                          tasks:
+                              widget.tasks.where(slots[index].accepts).toList(),
+                          organization: widget.organization!,
+                          selected: selections[slots[index].id],
+                          allowClear: !slots[index].required,
+                          onChanged: (value) => setState(() {
+                                if (value == null) {
+                                  selections.remove(slots[index].id);
+                                } else {
+                                  selections[slots[index].id] = value;
+                                }
+                              }))
+                      : DropdownButtonFormField<String>(
+                          value: selections[slots[index].id],
+                          decoration: InputDecoration(
+                              labelText:
+                                  '${_slotTitle(slots[index], widget.tasks)} · ${slots[index].required ? 'Required' : 'Optional'}'),
+                          items: [
+                            if (!slots[index].required)
+                              const DropdownMenuItem(
+                                  value: '', child: Text('Skip')),
+                            ...widget.tasks.where(slots[index].accepts).map(
+                                (task) => DropdownMenuItem(
+                                    value: task.id, child: Text(task.title))),
+                          ],
+                          onChanged: (value) => setState(() {
+                                if (value == null || value.isEmpty) {
+                                  selections.remove(slots[index].id);
+                                } else {
+                                  selections[slots[index].id] = value;
+                                }
+                              }))),
               if (!widget.template.ordered)
                 IconButton(
                     tooltip: 'Move earlier',
@@ -537,10 +658,14 @@ class _ApplyTemplateState extends State<_ApplyTemplate> {
 
 class _RepeatEditor extends StatefulWidget {
   const _RepeatEditor(
-      {required this.original, required this.tasks, this.zoneId});
+      {required this.original,
+      required this.tasks,
+      this.zoneId,
+      this.organization});
   final RepeatRule? original;
   final List<PilotTask> tasks;
   final String? zoneId;
+  final OrganizationSnapshot? organization;
   @override
   State<_RepeatEditor> createState() => _RepeatEditorState();
 }
@@ -559,15 +684,25 @@ class _RepeatEditorState extends State<_RepeatEditor> {
   Widget build(BuildContext context) => Scaffold(
       appBar: AppBar(title: const Text('Recurring task')),
       body: ListView(padding: const EdgeInsets.all(20), children: [
-        DropdownButtonFormField<String>(
-            value: taskId,
-            decoration: const InputDecoration(labelText: 'Task'),
-            items: widget.tasks
-                .where((task) => !task.archived || task.id == taskId)
-                .map((task) =>
-                    DropdownMenuItem(value: task.id, child: Text(task.title)))
-                .toList(),
-            onChanged: (value) => setState(() => taskId = value)),
+        if (widget.organization != null)
+          _TaskPicker(
+              label: 'Task',
+              tasks: widget.tasks
+                  .where((t) => !t.archived || t.id == taskId)
+                  .toList(),
+              organization: widget.organization!,
+              selected: taskId,
+              onChanged: (value) => setState(() => taskId = value))
+        else
+          DropdownButtonFormField<String>(
+              value: taskId,
+              decoration: const InputDecoration(labelText: 'Task'),
+              items: widget.tasks
+                  .where((task) => !task.archived || task.id == taskId)
+                  .map((task) =>
+                      DropdownMenuItem(value: task.id, child: Text(task.title)))
+                  .toList(),
+              onChanged: (value) => setState(() => taskId = value)),
         const SizedBox(height: 12),
         Wrap(spacing: 7, children: [
           for (var day = 1; day <= 7; day++)

@@ -3,10 +3,73 @@ import '../domain/organization.dart';
 
 class SelectableObject {
   const SelectableObject(
-      {required this.ref, required this.title, this.subtitle});
+      {required this.ref,
+      required this.title,
+      this.subtitle,
+      this.lastUsedAt,
+      this.useCount});
   final ObjectRef ref;
   final String title;
   final String? subtitle;
+  final DateTime? lastUsedAt;
+  final int? useCount;
+}
+
+enum _ObjectSort { ascending, descending, recent, frequent }
+
+/// A lazy searchable single-choice list. An empty identifier clears the filter;
+/// null means the dialog was dismissed.
+Future<String?> showNamedOption(
+  BuildContext context, {
+  required String title,
+  required List<(String, String)> options,
+  String? selected,
+  String? clearLabel,
+}) {
+  var query = '';
+  return showDialog<String>(
+      context: context,
+      builder: (context) => StatefulBuilder(builder: (context, update) {
+            final visible = options
+                .where((item) =>
+                    item.$2.toLowerCase().contains(query.trim().toLowerCase()))
+                .toList();
+            return AlertDialog(
+                title: Text(title),
+                content: SizedBox(
+                    width: 400,
+                    height: 360,
+                    child: Column(children: [
+                      TextField(
+                          decoration: const InputDecoration(
+                              labelText: 'Search options',
+                              prefixIcon: Icon(Icons.search)),
+                          onChanged: (value) => update(() => query = value)),
+                      if (clearLabel != null)
+                        ListTile(
+                            title: Text(clearLabel),
+                            selected: selected == null,
+                            onTap: () => Navigator.pop(context, '')),
+                      Expanded(
+                          child: visible.isEmpty
+                              ? const Center(child: Text('No matches'))
+                              : ListView.builder(
+                                  itemCount: visible.length,
+                                  itemBuilder: (context, i) {
+                                    final item = visible[i];
+                                    return ListTile(
+                                        title: Text(item.$2),
+                                        selected: selected == item.$1,
+                                        onTap: () =>
+                                            Navigator.pop(context, item.$1));
+                                  })),
+                    ])),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancel'))
+                ]);
+          }));
 }
 
 Future<List<ObjectRef>?> showObjectSelector(
@@ -53,11 +116,19 @@ class _ObjectSelector extends StatefulWidget {
 class _ObjectSelectorState extends State<_ObjectSelector> {
   late final objects = [...widget.objects];
   late final selected = {...widget.selected};
+  final _searchController = TextEditingController();
   String search = '';
   OrganizationKind? kind;
   String? category, tag;
-  bool reverse = false;
+  _ObjectSort sort = _ObjectSort.ascending;
+  bool onlySelected = false;
   bool creating = false;
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final org = widget.organization;
@@ -65,6 +136,7 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
     final rows = objects.where((item) {
       if (!kinds.contains(item.ref.kind) ||
           (kind != null && item.ref.kind != kind)) return false;
+      if (onlySelected && !selected.contains(item.ref)) return false;
       if (category != null && !org.categoryMatches(item.ref, category!)) {
         return false;
       }
@@ -72,9 +144,18 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
       final text = '${item.title} ${item.subtitle ?? ''}'.toLowerCase();
       return text.contains(search.trim().toLowerCase());
     }).toList()
-      ..sort((a, b) => reverse
-          ? b.title.toLowerCase().compareTo(a.title.toLowerCase())
-          : a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+      ..sort((a, b) {
+        final byTitle = a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        final result = switch (sort) {
+          _ObjectSort.ascending => byTitle,
+          _ObjectSort.descending => -byTitle,
+          _ObjectSort.recent => (b.lastUsedAt?.millisecondsSinceEpoch ?? -1)
+              .compareTo(a.lastUsedAt?.millisecondsSinceEpoch ?? -1),
+          _ObjectSort.frequent =>
+            (b.useCount ?? -1).compareTo(a.useCount ?? -1),
+        };
+        return result == 0 ? byTitle : result;
+      });
     return Dialog(
         child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 600, maxHeight: 650),
@@ -91,6 +172,7 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
                         icon: const Icon(Icons.close))
                   ]),
                   TextField(
+                      controller: _searchController,
                       decoration: const InputDecoration(
                           labelText: 'Search', prefixIcon: Icon(Icons.search)),
                       onChanged: (v) => setState(() => search = v)),
@@ -108,44 +190,73 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
                                 DropdownMenuItem(value: k, child: Text(k.name))
                             ],
                             onChanged: (v) => setState(() => kind = v))),
-                    IconButton(
-                        tooltip: reverse ? 'Sort A–Z' : 'Sort Z–A',
-                        onPressed: () => setState(() => reverse = !reverse),
-                        icon: const Icon(Icons.sort_by_alpha)),
+                    PopupMenuButton<_ObjectSort>(
+                        tooltip: 'Sort',
+                        icon: const Icon(Icons.sort_by_alpha),
+                        initialValue: sort,
+                        onSelected: (value) => setState(() => sort = value),
+                        itemBuilder: (_) => [
+                              const PopupMenuItem(
+                                  value: _ObjectSort.ascending,
+                                  child: Text('A–Z')),
+                              const PopupMenuItem(
+                                  value: _ObjectSort.descending,
+                                  child: Text('Z–A')),
+                              if (objects.any((o) => o.lastUsedAt != null))
+                                const PopupMenuItem(
+                                    value: _ObjectSort.recent,
+                                    child: Text('Recently used')),
+                              if (objects.any((o) => o.useCount != null))
+                                const PopupMenuItem(
+                                    value: _ObjectSort.frequent,
+                                    child: Text('Frequently used')),
+                            ]),
                   ]),
                   Row(children: [
                     Expanded(
-                        child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            value: category,
-                            decoration:
-                                const InputDecoration(labelText: 'Category'),
-                            items: [
-                              const DropdownMenuItem(
-                                  value: null, child: Text('All categories')),
-                              for (final c in org.categories)
-                                DropdownMenuItem(
-                                    value: c.id,
-                                    child: Text(org.categoryPath(c.id),
-                                        overflow: TextOverflow.ellipsis))
-                            ],
-                            onChanged: (v) => setState(() => category = v))),
+                        child: OutlinedButton(
+                            onPressed: () async {
+                              final value = await showNamedOption(context,
+                                  title: 'Filter category',
+                                  options: [
+                                    for (final c in org.categories)
+                                      (c.id, org.categoryPath(c.id))
+                                  ],
+                                  selected: category,
+                                  clearLabel: 'All categories');
+                              if (value != null && mounted)
+                                setState(() =>
+                                    category = value.isEmpty ? null : value);
+                            },
+                            child: Text(
+                                category == null
+                                    ? 'All categories'
+                                    : org.categoryPath(category!),
+                                overflow: TextOverflow.ellipsis))),
                     const SizedBox(width: 8),
                     Expanded(
-                        child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            value: tag,
-                            decoration: const InputDecoration(labelText: 'Tag'),
-                            items: [
-                              const DropdownMenuItem(
-                                  value: null, child: Text('All tags')),
-                              for (final t in org.tags)
-                                DropdownMenuItem(
-                                    value: t.id,
-                                    child: Text(t.title,
-                                        overflow: TextOverflow.ellipsis))
-                            ],
-                            onChanged: (v) => setState(() => tag = v))),
+                        child: OutlinedButton(
+                            onPressed: () async {
+                              final value = await showNamedOption(context,
+                                  title: 'Filter tag',
+                                  options: [
+                                    for (final t in org.tags) (t.id, t.title)
+                                  ],
+                                  selected: tag,
+                                  clearLabel: 'All tags');
+                              if (value != null && mounted)
+                                setState(
+                                    () => tag = value.isEmpty ? null : value);
+                            },
+                            child: Text(
+                                tag == null
+                                    ? 'All tags'
+                                    : org.tags
+                                            .where((t) => t.id == tag)
+                                            .firstOrNull
+                                            ?.title ??
+                                        'All tags',
+                                overflow: TextOverflow.ellipsis))),
                   ]),
                   if (widget.onCreate != null)
                     Align(
@@ -169,9 +280,11 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
                                   objects.add(item);
                                   selected.add(item.ref);
                                   search = '';
+                                  _searchController.clear();
                                   this.kind = null;
                                   category = null;
                                   tag = null;
+                                  onlySelected = false;
                                 });
                               } finally {
                                 if (mounted) setState(() => creating = false);
@@ -220,7 +333,29 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
                               })),
                   if (widget.multiple)
                     Row(children: [
-                      Expanded(child: Text('${selected.length} selected')),
+                      Expanded(
+                          child: TextButton(
+                              onPressed: () => setState(() {
+                                    onlySelected = !onlySelected;
+                                    if (onlySelected) {
+                                      search = '';
+                                      _searchController.clear();
+                                      kind = null;
+                                      category = null;
+                                      tag = null;
+                                    }
+                                  }),
+                              child: Text(
+                                  '${selected.length} selected${onlySelected ? ' (showing)' : ''}'))),
+                      IconButton(
+                          tooltip: 'Clear selection',
+                          onPressed: selected.isEmpty
+                              ? null
+                              : () => setState(() {
+                                    selected.clear();
+                                    onlySelected = false;
+                                  }),
+                          icon: const Icon(Icons.clear_all)),
                       FilledButton(
                           onPressed: () =>
                               Navigator.pop(context, selected.toList()),

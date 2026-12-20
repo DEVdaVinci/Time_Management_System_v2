@@ -1094,14 +1094,85 @@ class _PlanningHomeState extends State<PlanningHome> {
                 FocusKind.activity,
                 FocusKind.action
               ].contains(kind))
-                _addChoice(
-                    'Add focus item',
-                    _focusOptions(kind),
-                    (id) => update(() {
-                          final r = FocusRule(kind: kind, ref: id);
-                          if (!items.any((i) => i.key == r.key)) items.add(r);
-                        }))
+                if (widget.organization != null)
+                  OutlinedButton.icon(
+                      icon: const Icon(Icons.add),
+                      label: const Text('Add focus item'),
+                      onPressed: () async {
+                        final chosenKind = kind;
+                        final objectKind =
+                            OrganizationKind.values.byName(chosenKind.name);
+                        final options = _focusOptions(chosenKind).where(
+                            (item) => !items.any((rule) =>
+                                rule.kind == chosenKind &&
+                                rule.ref == item.$1));
+                        final chosen = await showObjectSelector(context,
+                            title: 'Add ${chosenKind.name} focus items',
+                            objects: [
+                              for (final option in options)
+                                SelectableObject(
+                                    ref: ObjectRef(objectKind, option.$1),
+                                    title: option.$2)
+                            ],
+                            organization: organization,
+                            allowedKinds: {objectKind},
+                            onCreate: chosenKind == FocusKind.task
+                                ? null
+                                : (_) async {
+                                    if (chosenKind == FocusKind.goal) {
+                                      final goal = await _editGoal();
+                                      if (goal == null) return null;
+                                      if (mounted) await _refresh();
+                                      return _selectableGoal(goal);
+                                    }
+                                    final item = await _editDefinition(
+                                        null,
+                                        chosenKind == FocusKind.activity
+                                            ? WorkKind.activity
+                                            : WorkKind.action);
+                                    if (item == null) return null;
+                                    if (mounted) await _refresh();
+                                    return _selectable(item);
+                                  });
+                        if (chosen != null && mounted)
+                          update(() {
+                            for (final ref in chosen) {
+                              final rule =
+                                  FocusRule(kind: chosenKind, ref: ref.id);
+                              if (!items.any((i) => i.key == rule.key)) {
+                                items.add(rule);
+                              }
+                            }
+                          });
+                      })
+                else
+                  _addChoice(
+                      'Add focus item',
+                      _focusOptions(kind),
+                      (id) => update(() {
+                            final r = FocusRule(kind: kind, ref: id);
+                            if (!items.any((i) => i.key == r.key)) items.add(r);
+                          }))
               else ...[
+                if (kind == FocusKind.category && widget.organization != null)
+                  OutlinedButton(
+                      onPressed: () async {
+                        final chosen = await showNamedOption(context,
+                            title: 'Select focus category',
+                            options: [
+                              for (final c in organization.categories)
+                                (c.title, organization.categoryPath(c.id))
+                            ]);
+                        if (chosen != null && mounted)
+                          update(() {
+                            final rule = FocusRule(
+                                kind: FocusKind.category, ref: chosen);
+                            if (!items.any((i) => i.key == rule.key)) {
+                              items.add(rule);
+                            }
+                          });
+                      },
+                      child: const Text('Select category')),
                 _text(text, 'Rule content'),
                 OutlinedButton(
                     onPressed: () => update(() {
