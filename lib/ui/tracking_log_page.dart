@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../data/tracking_store.dart';
-import '../domain/pilot_store.dart';
+import '../domain/pilot_store.dart' hide Row;
 import '../domain/tracking.dart';
 import 'activity_log_editor.dart';
 import 'log_time_field.dart';
@@ -268,7 +268,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
     }
     await _perform(() async {
       await widget.tracking.startActivities([
-        for (final item in subjects)
+        for (final item in subjects!)
           CurrentActivity(
               id: newId(),
               title: item.title,
