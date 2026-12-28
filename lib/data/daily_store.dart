@@ -25,9 +25,26 @@ extension DailyStore on SQLitePilotStore {
       'id',
       (row) => DayPlan.fromRow((jsonDecode(row['payload'] as String) as Map)
           .cast<String, Object?>()));
-  Future<void> saveDay(DayPlan plan) => _write((db) => persistDay(db, plan));
-  Future<void> persistDay(DatabaseExecutor db, DayPlan plan) async {
+  Future<void> saveDay(DayPlan plan,
+          {DayPlan? expected, bool createOnly = false}) =>
+      _write((db) =>
+          persistDay(db, plan, expected: expected, createOnly: createOnly));
+
+  /// Compare inside the same transaction as the item progress or timer write.
+  Future<void> persistDay(DatabaseExecutor db, DayPlan plan,
+      {DayPlan? expected, bool createOnly = false}) async {
     plan.validate();
+    if (expected != null || createOnly) {
+      final current = await db.query('day_plans',
+          columns: ['payload'], where: 'id=?', whereArgs: [plan.id]);
+      if (expected != null
+          ? expected.id != plan.id ||
+              current.isEmpty ||
+              jsonEncode(expected.toRow()) != current.single['payload']
+          : current.isNotEmpty) {
+        throw StateError('This plan changed. Reopen it before saving.');
+      }
+    }
     final refs = {
       for (final b in plan.blocks)
         for (final item in b.items)
