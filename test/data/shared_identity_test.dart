@@ -192,8 +192,18 @@ void main() {
     await store.planning.saveDefinition(def);
     final snapshot =
         WorkGraph(await store.planning.definitions()).snapshotSteps(['trip']);
+    final recorded = [
+      for (final step in snapshot)
+        PilotStep(
+            id: step.id,
+            sourceId: step.sourceId,
+            parentId: step.parentId,
+            title: step.title,
+            required: step.required,
+            completed: step.sourceId == 'drive')
+    ];
     await store
-        .saveTask(PilotTask(id: 'first', title: 'Earlier', steps: snapshot));
+        .saveTask(PilotTask(id: 'first', title: 'Earlier', steps: recorded));
     await store.saveShared('trip', 'Food run', 'activity', WorkRule.automatic);
     await store.saveShared(
         'drive', 'Drive there', 'action', WorkRule.automatic);
@@ -201,8 +211,20 @@ void main() {
         WorkGraph(await store.planning.definitions()).snapshotSteps(['trip']);
     expect(current.map((s) => s.title), ['Food run', 'Drive there', 'Collect']);
     expect(current.last.required, isFalse);
-    final past = (await store.tasks()).single.steps;
-    expect(past.map((s) => s.title), ['Pickup food', 'Drive', 'Collect']);
-    expect(past.map((s) => s.sourceId), ['trip', 'drive', 'collect']);
+    expect(current.every((s) => !s.completed), isTrue);
+    Future<void> verifyHistory() async {
+      final past = (await store.tasks()).single.steps;
+      expect(past.map((s) => s.id), recorded.map((s) => s.id));
+      expect(past.map((s) => s.parentId),
+          [null, recorded.first.id, recorded.first.id]);
+      expect(past.map((s) => s.title), ['Pickup food', 'Drive', 'Collect']);
+      expect(past.map((s) => s.sourceId), ['trip', 'drive', 'collect']);
+      expect(past.map((s) => s.required), [true, true, false]);
+      expect(past.map((s) => s.completed), [false, true, false]);
+    }
+
+    await verifyHistory();
+    await store.backup.restoreJson(await store.backup.exportJson());
+    await verifyHistory();
   });
 }

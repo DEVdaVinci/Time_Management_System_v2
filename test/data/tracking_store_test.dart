@@ -39,41 +39,75 @@ void main() {
           'food', 'Getting food', 'undefined', WorkRule.automatic);
       await db.saveShared(
           'other', 'Getting food', 'undefined', WorkRule.automatic);
-      for (var i = 0; i < 5; i++) {
-        await db.saveLog(PilotLog(
-            id: 'use$i',
-            title: i == 0 ? 'Custom' : 'Getting food',
-            definitionId: 'food',
-            notes: 'Trip $i',
-            start: at(8, i),
-            end: at(9, i)));
+      final occurrences = [
+        for (var i = 0; i < 5; i++)
+          PilotLog(
+              id: 'use$i',
+              title: i == 0 ? 'Custom' : 'Getting food',
+              definitionId: 'food',
+              notes: 'Trip $i',
+              performedSteps: ['Order $i', if (i.isEven) 'Wait', 'Collect $i'],
+              start: at(8, i),
+              end: at(9, i))
+      ];
+      for (final occurrence in occurrences) {
+        await db.saveLog(occurrence);
       }
       final item = CurrentActivity(
           id: 'open',
           title: 'Getting food',
           startedAt: at(10),
           definitionId: 'food',
+          performedSteps: const ['Order 5', 'Waiting for delivery'],
           notes: 'still going');
       await db.tracking.startActivities([item]);
       await db.saveShared('food', 'Picking up food', kind, WorkRule.include);
-      final renamed = (await db.tracking.currentActivities()).single;
-      expect(renamed.title, 'Picking up food');
-      expect(renamed.notes, 'still going');
-      expect(renamed.taskId ?? renamed.definitionId, 'food');
-      expect(renamed.taskId != null, kind == 'task');
-      expect(
-          (await db.planning.definitions())
-              .singleWhere((d) => d.id == 'other')
-              .title,
-          'Getting food');
+
+      Future<void> verifyOccurrences() async {
+        final task = kind == 'task';
+        final logs = await db.logs();
+        expect(logs.map((l) => l.id),
+            unorderedEquals(occurrences.map((e) => e.id)));
+        for (final original in occurrences) {
+          final log = logs.singleWhere((l) => l.id == original.id);
+          expect(log.start, original.start);
+          expect(log.end, original.end);
+          expect(log.notes, original.notes);
+          expect(log.performedSteps, original.performedSteps);
+          expect(
+              log.title, original.id == 'use0' ? 'Custom' : 'Picking up food');
+          expect(log.taskId, task ? 'food' : null);
+          expect(log.definitionId, task ? null : 'food');
+        }
+        final running = (await db.tracking.currentActivities()).single;
+        expect(running.id, item.id);
+        expect(running.startedAt, item.startedAt);
+        expect(running.title, 'Picking up food');
+        expect(running.notes, item.notes);
+        expect(running.performedSteps, item.performedSteps);
+        expect(running.taskId, task ? 'food' : null);
+        expect(running.definitionId, task ? null : 'food');
+        final definitions = await db.planning.definitions();
+        expect(definitions.singleWhere((d) => d.id == 'other').title,
+            'Getting food');
+        if (task) {
+          expect((await db.tasks()).singleWhere((t) => t.id == 'food').title,
+              'Picking up food');
+          expect(definitions.any((d) => d.id == 'food'), isFalse);
+        } else {
+          final shared = definitions.singleWhere((d) => d.id == 'food');
+          expect(shared.kind.name, kind);
+          expect(shared.title, 'Picking up food');
+        }
+      }
+
+      await verifyOccurrences();
       final backup = await db.backup.exportJson();
       await db.backup.restoreJson(backup);
-      final logs = await db.logs();
-      expect(logs.where((l) => l.title == 'Picking up food'), hasLength(4));
-      expect(logs.last.title, 'Custom');
-      expect(logs.last.notes, 'Trip 0');
-      expect((await db.workIndex()).total(logs, at(6), at(14)),
+      await verifyOccurrences();
+      expect((await db.workIndex()).total(await db.logs(), at(6), at(14)),
           const Duration(minutes: 64));
+      final renamed = (await db.tracking.currentActivities()).single;
       await db.tracking.correctCurrent(
           renamed,
           CurrentActivity(
@@ -82,6 +116,7 @@ void main() {
               taskId: renamed.taskId,
               definitionId: renamed.definitionId,
               startedAt: at(8),
+              performedSteps: renamed.performedSteps,
               notes: renamed.notes));
       final corrected = (await db.tracking.currentActivities()).single;
       expect(corrected.startedAt, at(8));
@@ -92,7 +127,16 @@ void main() {
           throwsArgumentError);
       expect(await db.logs(), hasLength(5));
       await db.tracking.correctCurrent(corrected, corrected, end: at(12));
-      expect(await db.logs(), hasLength(6));
+      final finalized = await db.logs();
+      expect(finalized, hasLength(6));
+      final formerTimer = finalized.singleWhere((l) => l.id == item.id);
+      expect(formerTimer.start, at(8));
+      expect(formerTimer.end, at(12));
+      expect(formerTimer.notes, item.notes);
+      expect(formerTimer.performedSteps, item.performedSteps);
+      expect(formerTimer.title, 'Picking up food');
+      expect(formerTimer.taskId, kind == 'task' ? 'food' : null);
+      expect(formerTimer.definitionId, kind == 'task' ? null : 'food');
       expect(await db.tracking.currentActivities(), isEmpty);
       expect(await db.tracking.lastLogEnd(at(16)), at(12));
     });
