@@ -37,11 +37,17 @@ extension DailyStore on SQLitePilotStore {
     if (expected != null || createOnly) {
       final current = await db.query('day_plans',
           columns: ['payload'], where: 'id=?', whereArgs: [plan.id]);
-      if (expected != null
-          ? expected.id != plan.id ||
-              current.isEmpty ||
-              jsonEncode(expected.toRow()) != current.single['payload']
-          : current.isNotEmpty) {
+      final previous = current.isEmpty
+          ? null
+          : DayPlan.fromRow(
+              (jsonDecode(current.single['payload'] as String) as Map)
+                  .cast<String, Object?>());
+      if ((createOnly && previous != null) ||
+          (expected != null &&
+              (previous == null ||
+                  expected.id != plan.id ||
+                  jsonEncode(expected.toRow()) !=
+                      jsonEncode(previous.toRow())))) {
         throw StateError('This plan changed. Reopen it before saving.');
       }
     }
@@ -65,8 +71,10 @@ extension DailyStore on SQLitePilotStore {
         db, 'day_plans', {'id': plan.id, 'payload': jsonEncode(plan.toRow())});
   }
 
-  Future<WorkIndex> workIndex() async => WorkIndex(
-          await tasks(), await planning.definitions(), await planning.goals(), {
+  Future<WorkIndex> workIndex(
+          {List<PilotTask>? tasks, List<WorkDefinition>? definitions}) async =>
+      WorkIndex(tasks ?? await this.tasks(),
+          definitions ?? await planning.definitions(), await planning.goals(), {
         for (final r in await _db.query('work_rules'))
           r['id'] as String: WorkRule.values.byName(r['rule'] as String)
       });
@@ -105,7 +113,8 @@ extension DailyStore on SQLitePilotStore {
               _taskRow(PilotTask(
                   id: id,
                   title: name,
-                  description: original?.description ?? '')));
+                  description: original?.description ?? '',
+                  archived: original?.archived ?? false)));
           for (final table in ['logs', 'current_activities']) {
             await db.update(table, {'taskId': id, 'definitionId': null},
                 where: 'definitionId=?', whereArgs: [id]);
@@ -114,15 +123,13 @@ extension DailyStore on SQLitePilotStore {
         }
       } else {
         final type = WorkKind.values.byName(kind);
+        final source =
+            original ?? WorkDefinition(id: id, title: name, kind: type);
         final item = WorkDefinition.fromRow({
-          ...?original?.toRow(),
-          'id': id,
+          ...source.toRow(),
           'title': name,
           'kind': kind,
-          if (original == null)
-            ...WorkDefinition(id: id, title: name, kind: type).toRow(),
-          if (type == WorkKind.activity &&
-              (original?.components.isEmpty ?? true))
+          if (type == WorkKind.activity && source.components.isEmpty)
             'standalone': true
         });
         final others =
@@ -136,35 +143,7 @@ extension DailyStore on SQLitePilotStore {
         await _upsert(db, 'work_definitions',
             {'id': id, 'title': name, 'payload': jsonEncode(item.toRow())});
       }
-      if (original?.kind == WorkKind.undefined && kind != 'undefined') {
-        // Undefined objects used the activity slot in the existing organization picker.
-        if (kind != 'activity') {
-          final target = kind;
-          await db.execute('PRAGMA defer_foreign_keys = ON');
-          for (final table in [
-            'organization_assignments',
-            'organization_object_tags'
-          ]) {
-            await db.update(table, {'kind': target},
-                where: 'objectId=? AND kind=?', whereArgs: [id, 'activity']);
-          }
-        }
-        for (final r in await db.query('focus_lists')) {
-          final row = (jsonDecode(r['payload'] as String) as Map)
-              .cast<String, Object?>();
-          bool changed = false;
-          for (final entry in row['items'] as List) {
-            if (entry['ref'] == id && entry['kind'] == 'activity') {
-              entry['kind'] = kind;
-              changed = true;
-            }
-          }
-          if (changed) {
-            await db.update('focus_lists', {'payload': jsonEncode(row)},
-                where: 'id=?', whereArgs: [r['id']]);
-          }
-        }
-      }
+      await PlanningStore.promoteLinks(db, original, kind);
       await _upsert(db, 'work_rules', {'id': id, 'rule': rule.name});
     });
     planning.notifyChange();
