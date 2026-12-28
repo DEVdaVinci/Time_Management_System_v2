@@ -50,7 +50,7 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   static Future<SQLitePilotStore> open({String? path}) async {
     final db = await openDatabase(
       path ?? '${await getDatabasesPath()}/pilot.sqlite',
-      version: 9,
+      version: 10,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, _) async {
         for (final statement in _schema) {
@@ -65,6 +65,7 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
         await TrackingStore.createSchema(db);
         await OrganizationStore.createSchema(db);
         await createDailySchema(db);
+        await _addOccurrenceColumns(db);
       },
       onUpgrade: (db, oldVersion, _) async {
         if (oldVersion < 2) await PlanningStore.createSchema(db);
@@ -94,9 +95,20 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
           await OrganizationStore.migrateLegacyTasks(db);
         }
         if (oldVersion < 9) await createDailySchema(db);
+        if (oldVersion < 10) await _addOccurrenceColumns(db);
       },
     );
     return SQLitePilotStore._(db);
+  }
+
+  // Run after both the log and tracking schemas exist. Legacy entries retain
+  // unknown title provenance and no recorded steps until explicitly edited.
+  static Future<void> _addOccurrenceColumns(DatabaseExecutor db) async {
+    for (final table in ['logs', 'current_activities']) {
+      await db.execute('ALTER TABLE $table ADD COLUMN performedSteps TEXT');
+      await db.execute('ALTER TABLE $table ADD COLUMN customTitle INTEGER '
+          'CHECK (customTitle IN (0, 1))');
+    }
   }
 
   Future<void> close() async {
@@ -369,9 +381,13 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
         throw StateError(
             'End the current activity before editing its finalized log.');
       }
-      // Explicitly clear the optional reference when a provisional log is unlinked.
-      await _upsert(
-          db, 'logs', item.toRow()..['definitionId'] = item.definitionId);
+      // Fingerprint rows omit unknown fields. An UPDATE needs explicit nulls
+      // when the user removes a link or occurrence-specific information.
+      final row = item.toRow()
+        ..['definitionId'] = item.definitionId
+        ..putIfAbsent('performedSteps', () => null)
+        ..putIfAbsent('customTitle', () => null);
+      await _upsert(db, 'logs', row);
     });
     _logUpdates.add(item.id);
   }

@@ -17,6 +17,7 @@ import 'package:time_management_system/data/voice_preferences_store.dart';
 import 'package:time_management_system/domain/day_plan.dart';
 import 'package:time_management_system/domain/pilot_store.dart';
 import 'package:time_management_system/domain/templates.dart';
+import 'package:time_management_system/domain/tracking.dart';
 
 // Original base DDL from df33836. Exercise the production upgrade callback
 // with a real v8 user_version and no day_plans or work_rules.
@@ -187,7 +188,7 @@ void main() {
     final v8 = await createV8(path);
     final db = store = await SQLitePilotStore.open(path: path);
     final summary = await db.backup.inspect(await db.backup.exportJson());
-    expect(summary.schemaVersion, 9);
+    expect(summary.schemaVersion, 10);
     expect(summary.tables['day_plans'], 0);
     expect(summary.tables['work_rules'], 0);
     await expectLegacy(db);
@@ -207,12 +208,12 @@ void main() {
     for (final data in [source, saved, copy]) {
       await db.saveDay(data);
     }
-    final v9 = await db.backup.exportJson();
+    final current = await db.backup.exportJson();
     await db.close();
     store = null;
     final restored = store = await SQLitePilotStore.open(
         path: p.join(directory.path, 'restored.sqlite'));
-    await restored.backup.restoreJson(v9);
+    await restored.backup.restoreJson(current);
     final plans = {for (final v in await restored.dayPlans()) v.id: v};
     expect(plans[copy.id]!.schedule().last.start, DateTime(2026, 4, 2, 7, 30));
     expect(
@@ -230,10 +231,139 @@ void main() {
   });
 
   test(
-      'v9 rejects malformed schedules and identities without replacing local records',
+      'v9 upgrade and restore preserve current and past activities, plans and Work settings',
+      () async {
+    await createV8(path);
+    final v9 = await openDatabase(path,
+        version: 9, onUpgrade: (db, _, __) => createDailySchema(db));
+    final old = await () async {
+      try {
+        await v9.insert('logs', {
+          'id': 'finished',
+          'title': 'Morning reading',
+          'taskId': 'read',
+          'start': stamp(day),
+          'end': stamp(day.add(const Duration(hours: 1))),
+          'notes': 'first note',
+          'context': 'active'
+        });
+        await v9.insert('current_activities', {
+          'id': 'running',
+          'title': 'Walk',
+          'taskId': 'walk',
+          'startedAt': stamp(next),
+          'context': 'active',
+          'notes': 'second note'
+        });
+        await v9.insert('day_plans',
+            {'id': plan().id, 'payload': jsonEncode(plan().toRow())});
+        await v9.insert(
+            'work_rules', {'id': 'read', 'rule': WorkRule.include.name});
+        return await BackupStore.on(v9).exportJson();
+      } finally {
+        await v9.close();
+      }
+    }();
+    expect(jsonDecode(old)['schemaVersion'], 9);
+    final db = store = await SQLitePilotStore.open(path: path);
+    Future<void> checkLegacyFields() async {
+      final data = jsonDecode(await db.backup.exportJson());
+      expect(data['schemaVersion'], 10);
+      expect(data['tables']['logs'].single['title'], 'Morning reading');
+      expect(
+          data['tables']['current_activities'].single['notes'], 'second note');
+      for (final table in ['logs', 'current_activities']) {
+        final row = data['tables'][table].single;
+        expect(row, containsPair('performedSteps', null));
+        expect(row, containsPair('customTitle', null));
+      }
+      expect((await db.dayPlans()).single.toRow(), plan().toRow());
+      expect((await db.workIndex()).rules['read'], WorkRule.include);
+    }
+
+    await checkLegacyFields();
+    final snapshot = jsonDecode(await db.backup.exportJson());
+    final steps = jsonEncode(['Drive', 'Wait for food', 'Drive']);
+    for (final table in ['logs', 'current_activities']) {
+      final row = snapshot['tables'][table].single;
+      row['performedSteps'] = steps;
+      row['customTitle'] = table == 'logs' ? 1 : 0;
+    }
+    await db.backup.restoreJson(jsonEncode(snapshot));
+    expect(
+        jsonDecode(await db.backup.exportJson())['tables'], snapshot['tables']);
+    final log = (await db.logs()).single;
+    await db.saveLog(PilotLog(
+        id: log.id,
+        title: log.title,
+        taskId: log.taskId,
+        start: log.start,
+        end: log.end,
+        notes: log.notes));
+    final cleared = jsonDecode(await db.backup.exportJson())['tables'];
+    expect(cleared['logs'].single['performedSteps'], isNull);
+    expect(cleared['logs'].single['customTitle'], isNull);
+    expect(cleared['current_activities'].single['performedSteps'], steps);
+    expect(cleared['current_activities'].single['customTitle'], 0);
+    await db.backup.restoreJson(old);
+    await checkLegacyFields();
+
+    // Remove columns and tables that had not shipped in each older export.
+    // The v8 fixture above also exercises an actual pre-v9 SQL database.
+    for (final version in [5, 6, 7, 8]) {
+      final backup = jsonDecode(old) as Map;
+      backup['schemaVersion'] = version;
+      final tables = backup['tables'] as Map;
+      tables.remove('day_plans');
+      tables.remove('work_rules');
+      if (version < 8) {
+        tables['logs'].single.remove('definitionId');
+        tables.removeWhere((key, value) =>
+            TrackingStore.tableNames.contains(key) ||
+            key.startsWith('organization_'));
+      }
+      if (version < 7) tables.remove('appearance_preferences');
+      if (version < 6) {
+        for (final row in tables['blocks']) {
+          for (final key in [
+            'contextLabel',
+            'allowedTaskIds',
+            'allowedCategories',
+            'unrestricted',
+            'zoneId'
+          ]) {
+            row.remove(key);
+          }
+        }
+      }
+      await db.backup.restoreJson(jsonEncode(backup));
+      final restored = jsonDecode(await db.backup.exportJson())['tables'];
+      expect(restored['logs'].single, containsPair('customTitle', null));
+      expect(restored['logs'].single, containsPair('performedSteps', null));
+      expect(restored['logs'].single['notes'], 'first note');
+      expect(restored['current_activities'],
+          version == 8 ? hasLength(1) : isEmpty);
+      expect(restored['day_plans'], isEmpty);
+      expect(restored['work_rules'], isEmpty);
+      expect((await db.templates.templates()).single.toRow(), routine.toRow());
+    }
+  });
+
+  test(
+      'v10 rejects malformed schedules and identities without replacing local records',
       () async {
     final db = store = await SQLitePilotStore.open(path: path);
     await db.saveShared('read', 'Read', 'undefined', WorkRule.include);
+    await db.saveLog(PilotLog(
+        id: 'past',
+        title: 'Read',
+        definitionId: 'read',
+        start: day,
+        end: next));
+    await db.tracking.startActivities([
+      CurrentActivity(
+          id: 'running', title: 'Read', definitionId: 'read', startedAt: next)
+    ]);
     await db.saveDay(plan());
     await db.templates.saveTemplate(routine);
     final snapshot = await db.backup.exportJson();
@@ -249,6 +379,14 @@ void main() {
       expect(jsonDecode(await db.backup.exportJson())['tables'], before);
     }
 
+    for (final table in ['logs', 'current_activities']) {
+      for (final steps in ['{', 'null', '{}', '[1]', '[""]', '["   "]']) {
+        await reject(
+            (tables) => tables[table].single['performedSteps'] = steps);
+      }
+      await reject((tables) => tables[table].single['customTitle'] = 2);
+      await reject((tables) => tables[table].single.remove('performedSteps'));
+    }
     await reject((tables) => tables['work_rules'].single['rule'] = 'invalid');
     await reject(
         (tables) => tables['work_rules'].add(tables['work_rules'].single));

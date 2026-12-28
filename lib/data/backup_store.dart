@@ -185,9 +185,17 @@ class BackupStore {
         backup.tables.putIfAbsent(name, () => []);
       }
     }
-    if (current == 9 && backup.version >= 5 && backup.version < 9) {
+    if (current >= 9 && backup.version >= 5 && backup.version < 9) {
       backup.tables.putIfAbsent('day_plans', () => []);
       backup.tables.putIfAbsent('work_rules', () => []);
+    }
+    if (current >= 10 && backup.version >= 5 && backup.version < 10) {
+      for (final name in ['logs', 'current_activities']) {
+        for (final row in backup.tables[name] ?? <Row>[]) {
+          row.putIfAbsent('performedSteps', () => null);
+          row.putIfAbsent('customTitle', () => null);
+        }
+      }
     }
     final schema = await _schema(tx);
     if (backup.tables.length != schema.length ||
