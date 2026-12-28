@@ -322,6 +322,11 @@ class _ReviewHomeState extends State<ReviewHome> {
                     for (final step in object.steps) ListTile(title: Text(step))
                   ]),
               ],
+              if (review.override != null)
+                Text('Saved adherence: ${review.override!.name}',
+                    style: Theme.of(context).textTheme.titleMedium),
+              if (review.override != null || override != null)
+                const Text('Original assessment'),
               for (final s in review.segments)
                 ListTile(
                     title: Text(

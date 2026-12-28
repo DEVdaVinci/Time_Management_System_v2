@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:time_management_system/data/sqlite_pilot_store.dart';
+import 'package:time_management_system/ui/pilot_home.dart';
 import 'package:time_management_system/ui/review_home.dart';
 import 'package:time_management_system/ui/insights_home.dart';
 import 'package:time_management_system/domain/day_plan.dart';
@@ -334,7 +335,7 @@ void main() {
   });
 
   testWidgets(
-      'Review and Insights show the same saved Work time and keep the routine description',
+      'Correcting routine adherence preserves Work in Review, Today and Insights',
       (tester) async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
@@ -396,6 +397,55 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Find book'), findsWidgets);
       expect(find.text('Read'), findsOneWidget);
+      final dropdown = find.byType(DropdownButtonFormField<Adherence?>);
+      await tester.ensureVisible(dropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(dropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('aligned').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Followed my plan');
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await waitFor(find.textContaining('\naligned'));
+      await tester.pumpAndSettle();
+
+      // The first 20 minutes are aligned. The next 25 overlap an unknown log.
+      expect(find.text('Work · calendar day: 1h 0m'), findsOneWidget);
+      final aligned = find.ancestor(
+          of: find.text('aligned'), matching: find.byType(ListTile));
+      expect(find.descendant(of: aligned, matching: find.text('0h 20m')),
+          findsOneWidget);
+      await tester.tap(find.text('Before breakfast · Routine').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Saved adherence: aligned'), findsOneWidget);
+      expect(find.text('Original assessment'), findsOneWidget);
+      expect(find.textContaining('· unknown'), findsWidgets);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await tester.binding.setSurfaceSize(const Size(420, 1000));
+      await tester.pumpWidget(MaterialApp(
+          home: PilotHome(
+              store: db, planning: db.planning, tracking: db.tracking)));
+      await waitFor(find.text('Work since midnight'));
+      final minutes = DateTime.now().difference(today).inMinutes;
+      final summary = find.ancestor(
+          of: find.text('Work since midnight'),
+          matching: find.byType(ListTile));
+      final workMinutes = minutes.clamp(0, 60);
+      expect(
+          find.descendant(
+              of: summary,
+              matching:
+                  find.text('${workMinutes ~/ 60}h ${workMinutes % 60}m')),
+          findsOneWidget);
+      expect(
+          find.textContaining(
+              'Schedule adherence · 0h ${minutes.clamp(0, 20)}m aligned'),
+          findsOneWidget);
+
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       await tester.pumpWidget(MaterialApp(
@@ -409,6 +459,11 @@ void main() {
       expect(find.descendant(of: tile, matching: find.text('1h 0m')),
           findsOneWidget);
       expect(find.text('Schedule adherence'), findsOneWidget);
+      final alignedRow = find
+          .ancestor(of: find.text('Aligned'), matching: find.byType(Row))
+          .first;
+      expect(find.descendant(of: alignedRow, matching: find.text('0h 20m')),
+          findsOneWidget);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
