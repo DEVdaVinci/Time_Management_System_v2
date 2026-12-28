@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../data/sqlite_pilot_store.dart';
 import '../domain/day_plan.dart';
+import '../domain/planning.dart';
 import '../domain/pilot_store.dart' hide Row;
 
 import 'activity_log_editor.dart';
@@ -18,13 +19,16 @@ class SharedObject {
   String display(String custom) => custom == title ? title : '$custom · $title';
 }
 
-Future<Map<String, SharedObject>> sharedObjects(SQLitePilotStore store) async {
-  final tasks = await store.tasks();
-  final defs = await store.planning.definitions();
+Future<Map<String, SharedObject>> sharedObjects(SQLitePilotStore store,
+    {WorkIndex? workIndex,
+    List<PilotTask>? tasks,
+    List<WorkDefinition>? definitions}) async {
+  final allTasks = tasks ?? await store.tasks();
+  final defs = definitions ?? await store.planning.definitions();
   final names = {for (final d in defs) d.id: d.title};
-  final index = await store.workIndex();
+  final index = workIndex ?? await store.workIndex();
   return {
-    for (final t in tasks)
+    for (final t in allTasks)
       t.id: SharedObject(t.id, t.title, 'task', index.explain(t.id),
           index.rules[t.id] ?? WorkRule.automatic,
           steps: t.steps.map((s) => s.title).toList(), archived: t.archived),
@@ -41,7 +45,7 @@ Future<Map<String, SharedObject>> sharedObjects(SQLitePilotStore store) async {
 Future<SharedObject?> editShared(
     BuildContext context, SQLitePilotStore store, SharedObject? object,
     {String initial = ''}) async {
-  var title = object?.title ?? initial;
+  var title = (object?.title ?? initial).trim();
   var kind = object?.kind ?? 'undefined';
   var rule = object?.rule ?? WorkRule.automatic;
   String? error;
@@ -51,7 +55,9 @@ Future<SharedObject?> editShared(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
-          builder: (ctx, update) => AlertDialog(
+          builder: (ctx, update) => PopScope(
+              canPop: !busy,
+              child: AlertDialog(
                   title: Text(object == null
                       ? 'Create now, define later'
                       : 'Edit shared definition'),
@@ -59,7 +65,8 @@ Future<SharedObject?> editShared(
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
                     TextFormField(
                         initialValue: title,
-                        autofocus: true,
+                        enabled: !busy,
+                        autofocus: object == null,
                         decoration: const InputDecoration(labelText: 'Name'),
                         onChanged: (v) => update(() => title = v.trim())),
                     DropdownButtonFormField<String>(
@@ -75,7 +82,8 @@ Future<SharedObject?> editShared(
                             DropdownMenuItem(
                                 value: entry.key, child: Text(entry.value))
                         ],
-                        onChanged: object == null || object.kind == 'undefined'
+                        onChanged: !busy &&
+                                (object == null || object.kind == 'undefined')
                             ? (v) => update(() => kind = v!)
                             : null),
                     DropdownButtonFormField(
@@ -92,10 +100,12 @@ Future<SharedObject?> editShared(
                               value: WorkRule.exclude,
                               child: Text('Doesn’t count as Work'))
                         ],
-                        onChanged: (v) => update(() => rule = v!)),
+                        isExpanded: true,
+                        onChanged:
+                            busy ? null : (v) => update(() => rule = v!)),
                     if (object != null)
                       const Text(
-                          'Changes apply to every use, including past logs.'),
+                          'Changes apply to every use, including past logs. Each log keeps its own notes and custom title.'),
                     if (error != null) Text(error!)
                   ])),
                   actions: [
@@ -122,5 +132,5 @@ Future<SharedObject?> editShared(
                                 }
                               },
                         child: const Text('Save definition'))
-                  ])));
+                  ]))));
 }
