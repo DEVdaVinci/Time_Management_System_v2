@@ -45,7 +45,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
   DateTime _day = DateTime.now();
   WakingDay? _wakingDay;
   late DateTime _from, _through;
-  StreamSubscription<void>? _subscription;
+  StreamSubscription<void>? _subscription, _planning;
   Timer? _clock;
   int _request = 0;
   bool _loading = true;
@@ -78,7 +78,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
     super.initState();
     _from = _date(_day);
     _through = DateTime(_day.year, _day.month, _day.day + 1);
-    _subscription = widget.store.changes.listen((_) => _refresh());
+    _listen();
     _clock = Timer.periodic(const Duration(seconds: 15), (_) {
       if (mounted && (_current.isNotEmpty || _sleeping)) {
         setState(() {
@@ -89,10 +89,31 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
     _refresh();
   }
 
+  void _listen() {
+    _subscription = widget.store.changes.listen((_) => _refresh());
+    final source = widget.store;
+    if (source is SQLitePilotStore) {
+      _planning = source.planning.changes.listen((_) => _refresh());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant TrackingLogPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.store != oldWidget.store ||
+        widget.tracking != oldWidget.tracking) {
+      _subscription?.cancel();
+      _planning?.cancel();
+      _listen();
+      _refresh();
+    }
+  }
+
   @override
   void dispose() {
     _clock?.cancel();
     _subscription?.cancel();
+    _planning?.cancel();
     super.dispose();
   }
 
@@ -226,71 +247,14 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
     if (!mounted) return;
     final List<LogSubject>? subjects;
     if (quick) {
-      String title = '', notes = '';
-      SharedObject? link;
       final item = await showDialog<LogSubject>(
           context: context,
-          builder: (ctx) => StatefulBuilder(
-              builder: (ctx, update) => AlertDialog(
-                      title: const Text('Quick capture'),
-                      content: SingleChildScrollView(
-                          child:
-                              Column(mainAxisSize: MainAxisSize.min, children: [
-                        TextFormField(
-                            key: ValueKey(link?.id),
-                            initialValue: title,
-                            autofocus: true,
-                            decoration: const InputDecoration(
-                                labelText: 'What are you doing?'),
-                            onChanged: (v) => update(() {
-                                  title = v.trim();
-                                  if (title != link?.title) link = null;
-                                })),
-                        if (title.isNotEmpty && link == null)
-                          for (final o in _objects.values
-                              .where((o) =>
-                                  !o.archived &&
-                                  o.title
-                                      .toLowerCase()
-                                      .contains(title.toLowerCase()))
-                              .take(4))
-                            ListTile(
-                                title: Text(o.title),
-                                subtitle: Text(o.kind),
-                                onTap: () => update(() {
-                                      title = o.title;
-                                      link = o;
-                                    })),
-                        TextField(
-                            decoration: const InputDecoration(
-                                labelText: 'Notes (optional)'),
-                            onChanged: (v) => notes = v.trim()),
-                        LogTimeField(
-                            label: 'Start',
-                            value: at,
-                            onChanged: (v) => update(() => at = v)),
-                        StartShortcuts(times, (v) => update(() => at = v)),
-                        if (store is SQLitePilotStore && link == null)
-                          const Text(
-                              'New names are saved for reuse. Define the type later.')
-                      ])),
-                      actions: [
-                        TextButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            child: const Text('Cancel')),
-                        FilledButton(
-                            onPressed:
-                                title.isEmpty || at.isAfter(DateTime.now())
-                                    ? null
-                                    : () => Navigator.pop(
-                                        ctx,
-                                        LogSubject(title,
-                                            taskId: link?.subject.taskId,
-                                            definitionId:
-                                                link?.subject.definitionId,
-                                            notes: notes)),
-                            child: const Text('Start'))
-                      ])));
+          builder: (_) => _QuickCapture(
+              objects: _objects.values.where((o) => !o.archived),
+              times: times,
+              defaultStart: at,
+              reusable: store is SQLitePilotStore,
+              onStartChanged: (choice) => at = choice));
       subjects = item == null ? null : [item];
     } else {
       subjects = await widget.choose(context, true);
@@ -814,5 +778,127 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
                     subtitle: Text(
                         '${_time(checkIn.createdAt)} · Next: ${checkIn.next}')),
             ])));
+  }
+}
+
+/// Keep the same field and keyboard when a match is chosen or edited. A name
+/// alone is not an identity: a caller must explicitly choose an existing object.
+class _QuickCapture extends StatefulWidget {
+  const _QuickCapture(
+      {required this.objects,
+      required this.times,
+      required this.defaultStart,
+      required this.reusable,
+      required this.onStartChanged});
+  final Iterable<SharedObject> objects;
+  final Map<String, DateTime> times;
+  final DateTime defaultStart;
+  final bool reusable;
+  final ValueChanged<DateTime> onStartChanged;
+  @override
+  State<_QuickCapture> createState() => _QuickCaptureState();
+}
+
+class _QuickCaptureState extends State<_QuickCapture> {
+  final form = GlobalKey<FormState>();
+  final name = TextEditingController();
+  String notes = '';
+  SharedObject? link;
+  late DateTime at = widget.defaultStart;
+  int shortcut = 0;
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  void select(SharedObject item) {
+    setState(() {
+      link = item;
+      name.value = TextEditingValue(
+          text: item.title,
+          selection: TextSelection.collapsed(offset: item.title.length));
+    });
+    FocusScope.of(context).unfocus();
+  }
+
+  void submit() {
+    if (!form.currentState!.validate()) return;
+    widget.onStartChanged(at);
+    Navigator.pop(
+        context,
+        LogSubject(name.text.trim(),
+            taskId: link?.subject.taskId,
+            definitionId: link?.subject.definitionId,
+            notes: notes));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = name.text.trim();
+    final query = title.toLowerCase();
+    final matches = title.isEmpty || link != null
+        ? const <SharedObject>[]
+        : widget.objects
+            .where((o) => o.title.toLowerCase().contains(query))
+            .toList();
+    final exact = matches.where((o) => o.title.toLowerCase() == query);
+    final partial = matches.where((o) => o.title.toLowerCase() != query);
+    return AlertDialog(
+        title: const Text('Quick capture'),
+        content: Form(
+            key: form,
+            child: SingleChildScrollView(
+                child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                  TextFormField(
+                      controller: name,
+                      autofocus: true,
+                      decoration: InputDecoration(
+                          labelText: 'What are you doing?',
+                          helperText: link?.kind),
+                      onChanged: (v) => setState(() {
+                            if (v != link?.title) link = null;
+                          })),
+                  for (final o in exact.followedBy(partial).take(4))
+                    ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(o.title),
+                        subtitle: Text(o.kind),
+                        onTap: () => select(o)),
+                  TextField(
+                      decoration:
+                          const InputDecoration(labelText: 'Notes (optional)'),
+                      onChanged: (v) => notes = v.trim()),
+                  LogTimeField(
+                      key: ValueKey(shortcut),
+                      label: 'Start',
+                      value: at,
+                      onChanged: (v) => setState(() => at = v)),
+                  StartShortcuts(
+                      widget.times,
+                      (v) => setState(() {
+                            shortcut++;
+                            at = v;
+                          })),
+                  if (widget.reusable && link == null)
+                    Text(exact.isEmpty
+                        ? 'New names are saved for reuse. Define the type later.'
+                        : 'Tap a match to reuse it or start a separate object.'),
+                  if (at.isAfter(DateTime.now()))
+                    const Text('Choose a start no later than now.'),
+                ]))),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed:
+                  title.isEmpty || at.isAfter(DateTime.now()) ? null : submit,
+              child: Text(exact.isNotEmpty ? 'Start new' : 'Start'))
+        ]);
   }
 }

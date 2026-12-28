@@ -119,6 +119,7 @@ class _ActivityLogEditor extends StatefulWidget {
 class _ActivityLogEditorState extends State<_ActivityLogEditor> {
   final _form = GlobalKey<FormState>();
   late DateTime _start, _end, _latestStart, _latestEnd;
+  int _startRevision = 0;
   late LogSubject? _subject;
   late final TextEditingController _title, _notes, _duration;
   late bool _approximateStart, _approximateEnd;
@@ -127,6 +128,8 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
   bool _finish = false, _busy = false;
   bool get _open => widget.running != null && !_finish;
   bool get _instead =>
+      widget.existing == null &&
+      widget.running == null &&
       widget.startInstead != null &&
       !_end.isAfter(_start) &&
       !(_approximateEnd && _latestEnd.isAfter(_start));
@@ -190,12 +193,15 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
     _syncDuration();
   }
 
+  bool _manualDuration = false;
+
   void _syncDuration() {
-    final seconds = _end.difference(_start).inSeconds;
-    final minutes = seconds / 60;
+    _manualDuration = false;
+    final millis = _end.difference(_start).inMilliseconds;
+    final minutes = millis / Duration.millisecondsPerMinute;
     _duration.text = minutes == minutes.roundToDouble()
         ? minutes.toInt().toString()
-        : minutes.toStringAsFixed(2);
+        : minutes.toStringAsFixed(millis.abs() < 1000 ? 5 : 2);
   }
 
   void _setStart(DateTime value) => setState(() {
@@ -211,10 +217,11 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
       });
 
   void _durationChanged(String text) {
+    _manualDuration = true;
     final amount = double.tryParse(text);
     if (amount == null ||
         !amount.isFinite ||
-        amount <= 0 ||
+        amount < 0.5 / 60 ||
         amount > 10000000) {
       return;
     }
@@ -225,8 +232,19 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
   }
 
   Future<void> _save() async {
+    if (_busy) return;
     if (_form.currentState?.validate() != true) return;
-    if (_open || _instead || widget.running != null) {
+    if (_instead || widget.running != null) {
+      if (_start.isAfter(DateTime.now())) {
+        setState(
+            () => _error = 'A running activity cannot start in the future.');
+        return;
+      }
+      if (_finish && (!_end.isAfter(_start) || _end.isAfter(DateTime.now()))) {
+        setState(() =>
+            _error = 'Choose an end after the start and no later than now.');
+        return;
+      }
       final original = _expected;
       final current = CurrentActivity(
           id: original?.id ?? newId(),
@@ -258,10 +276,7 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
       }
       return;
     }
-    if (widget.existing == null &&
-        !_end.isAfter(_start) &&
-        !_approximateEnd &&
-        !_approximateStart) {
+    if (!_end.isAfter(_start) && !_approximateEnd && !_approximateStart) {
       setState(() => _error = 'End must follow start.');
       return;
     }
@@ -301,7 +316,11 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => PopScope(
+      canPop: !_busy,
+      child: AbsorbPointer(absorbing: _busy, child: _editor(context)));
+
+  Widget _editor(BuildContext context) => AlertDialog(
           title: Text(widget.title),
           content: SizedBox(
               width: 420,
@@ -370,10 +389,14 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
                         const SizedBox(height: 8),
                         LogTimeField(
                             label: 'Start',
+                            key: ValueKey(_startRevision),
                             value: _start,
                             onChanged: _setStart),
                         if (widget.existing == null)
-                          StartShortcuts(widget.times, _setStart),
+                          StartShortcuts(widget.times, (v) {
+                            _startRevision++;
+                            _setStart(v);
+                          }),
                         if (widget.running != null)
                           SwitchListTile(
                               title: const Text('Finish activity'),
@@ -385,7 +408,11 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
                         if (!_open)
                           LogTimeField(
                               label: 'End', value: _end, onChanged: _setEnd),
-                        if (!_open && !_instead)
+                        if (!_open &&
+                            !_instead &&
+                            (_manualDuration ||
+                                _end.isAfter(_start) ||
+                                !_approximateEnd))
                           TextFormField(
                               controller: _duration,
                               keyboardType:
@@ -396,16 +423,19 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
                                   helperText:
                                       'Editing duration moves the start time'),
                               validator: (value) {
+                                // The displayed duration is a rounded hint. Validate
+                                // exact and approximate bounds separately unless typed.
+                                if (!_manualDuration) return null;
                                 final n = double.tryParse(value ?? '');
                                 return n != null &&
                                         n.isFinite &&
-                                        n > 0 &&
+                                        n >= 0.5 / 60 &&
                                         n <= 10000000
                                     ? null
                                     : 'Enter a positive duration';
                               },
                               onChanged: _durationChanged),
-                        if (widget.running == null && !_instead) ...[
+                        if (widget.running == null) ...[
                           SwitchListTile(
                               contentPadding: EdgeInsets.zero,
                               title: const Text('Approximate start'),
@@ -451,7 +481,7 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
                       ])))),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(context),
+                onPressed: _busy ? null : () => Navigator.pop(context),
                 child: const Text('Cancel')),
             FilledButton(
                 onPressed: _busy ? null : _save,
@@ -505,12 +535,14 @@ Future<StartDecision?> chooseEndings(BuildContext context,
     Map<String, DateTime> times = const {},
     bool? defaultEnd}) async {
   if (current.isEmpty && !showTime) {
-    return (at: DateTime.now(), ids: <String>{});
+    return (at: initial ?? DateTime.now(), ids: <String>{});
   }
   final end =
       defaultEnd ?? (await tracking?.preferences())?.defaultEndCurrent ?? true;
   if (!context.mounted) return null;
+  final form = GlobalKey<FormState>();
   var at = initial ?? DateTime.now();
+  int shortcut = 0;
   final ids = <String>{if (end) ...current.map((e) => e.id)};
   return showDialog<StartDecision>(
       context: context,
@@ -524,47 +556,57 @@ Future<StartDecision?> chooseEndings(BuildContext context,
                 title: Text(current.isEmpty
                     ? title
                     : 'Which current activities are ending?'),
-                content: SingleChildScrollView(
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  if (showTime) ...[
-                    LogTimeField(
-                        label: 'Start',
-                        value: at,
-                        onChanged: (v) => update(() => at = v)),
-                    StartShortcuts(times, (v) => update(() => at = v))
-                  ],
-                  if (current.isNotEmpty) ...[
-                    Wrap(children: [
-                      TextButton(
-                          onPressed: () => update(() => ids.addAll(eligible)),
-                          child: const Text('End all')),
-                      TextButton(
-                          onPressed: () => update(ids.clear),
-                          child: const Text('Continue all'))
-                    ]),
-                    if (eligible.length != current.length)
-                      const Text(
-                          'Activities starting at or after this time will continue.'),
-                    for (final item in current)
-                      ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: EndMark(
-                              item.title,
-                              ids.contains(item.id),
-                              eligible.contains(item.id)
-                                  ? () => update(() {
-                                        if (!ids.add(item.id)) {
-                                          ids.remove(item.id);
-                                        }
-                                      })
-                                  : null),
-                          title: Text(item.title),
-                          enabled: eligible.contains(item.id),
-                          onTap: () => update(() {
-                                if (!ids.add(item.id)) ids.remove(item.id);
-                              }))
-                  ]
-                ])),
+                content: Form(
+                    key: form,
+                    child: SingleChildScrollView(
+                        child:
+                            Column(mainAxisSize: MainAxisSize.min, children: [
+                      if (showTime) ...[
+                        LogTimeField(
+                            label: 'Start',
+                            key: ValueKey(shortcut),
+                            value: at,
+                            onChanged: (v) => update(() => at = v)),
+                        StartShortcuts(
+                            times,
+                            (v) => update(() {
+                                  shortcut++;
+                                  at = v;
+                                }))
+                      ],
+                      if (current.isNotEmpty) ...[
+                        Wrap(children: [
+                          TextButton(
+                              onPressed: () =>
+                                  update(() => ids.addAll(eligible)),
+                              child: const Text('End all')),
+                          TextButton(
+                              onPressed: () => update(ids.clear),
+                              child: const Text('Continue all'))
+                        ]),
+                        if (eligible.length != current.length)
+                          const Text(
+                              'Activities starting at or after this time will continue.'),
+                        for (final item in current)
+                          ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: EndMark(
+                                  item.title,
+                                  ids.contains(item.id),
+                                  eligible.contains(item.id)
+                                      ? () => update(() {
+                                            if (!ids.add(item.id)) {
+                                              ids.remove(item.id);
+                                            }
+                                          })
+                                      : null),
+                              title: Text(item.title),
+                              enabled: eligible.contains(item.id),
+                              onTap: () => update(() {
+                                    if (!ids.add(item.id)) ids.remove(item.id);
+                                  }))
+                      ]
+                    ]))),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(context),
@@ -572,7 +614,11 @@ Future<StartDecision?> chooseEndings(BuildContext context,
                   FilledButton(
                       onPressed: at.isAfter(DateTime.now())
                           ? null
-                          : () => Navigator.pop(context, (at: at, ids: ids)),
+                          : () {
+                              if (form.currentState!.validate()) {
+                                Navigator.pop(context, (at: at, ids: ids));
+                              }
+                            },
                       child: Text(title == 'Start activity' ? 'Start' : title))
                 ]);
           }));
