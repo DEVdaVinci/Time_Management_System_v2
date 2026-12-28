@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../data/planning_store.dart';
 import '../data/review_store.dart';
+import '../domain/day_plan.dart';
 import '../domain/insights.dart';
 import '../data/sqlite_pilot_store.dart';
 import '../domain/pilot_store.dart' hide Row;
@@ -42,7 +43,7 @@ class _InsightsHomeState extends State<InsightsHome> {
   final _chartKey = GlobalKey();
   final _subscriptions = <StreamSubscription<void>>[];
   late InsightPeriod _period;
-  Duration? _workTime;
+  WorkIndex? _work;
   List<PilotLog> _logs = [];
   List<PilotTask> _tasks = [];
   List<PilotSession> _sessions = [];
@@ -114,7 +115,7 @@ class _InsightsHomeState extends State<InsightsHome> {
       final organization = await widget.loadOrganization?.call();
       if (!mounted || revision != _revision) return;
       setState(() {
-        _workTime = work?.total(logs, period.start, period.end);
+        _work = work;
         _logs = logs;
         _tasks = tasks;
         _assessments = assessments;
@@ -156,6 +157,7 @@ class _InsightsHomeState extends State<InsightsHome> {
         assessments: _assessments,
         definitions: _definitions,
         definitionForLog: widget.definitionForLog,
+        workIndex: _work,
         sessions: _sessions,
         samples: _samples,
         checkIns: _checkIns,
@@ -359,8 +361,22 @@ class _InsightsHomeState extends State<InsightsHome> {
           _labelValue(_contributionLabel(value),
               _duration(report.total.contribution[value] ?? Duration.zero)),
         const Divider(),
-        if (_workTime != null)
-          _labelValue('Work across all categories', _duration(_workTime!)),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title:
+              Text('Work time', style: Theme.of(context).textTheme.titleMedium),
+          trailing: Text(_duration(report.total.work)),
+          children: [
+            const Text(
+                'Work follows goal links and your choices. Overlapping time counts once.'),
+            if (report.total.unclassified > Duration.zero) ...[
+              _labelValue(
+                  'Work unclassified', _duration(report.total.unclassified)),
+              const Text(
+                  'Unclassified time has no goal link or rule and no overlapping Work.'),
+            ],
+          ],
+        ),
         Text('Schedule adherence',
             style: Theme.of(context).textTheme.titleMedium),
         for (final value in Adherence.values)
@@ -484,6 +500,7 @@ class _InsightsHomeState extends State<InsightsHome> {
               })),
       const SizedBox(height: 12),
       DropdownButtonFormField<InsightGrouping>(
+          isExpanded: true,
           value: _grouping,
           decoration: const InputDecoration(labelText: 'Group by'),
           items: [
@@ -654,6 +671,7 @@ String _contributionLabel(InsightContribution value) => switch (value) {
       _ => _capitalize(value.name),
     };
 String _metricLabel(InsightMetric metric) => switch (metric) {
+      InsightMetric.work => 'Work time',
       InsightMetric.elapsed => 'Observed elapsed time',
       InsightMetric.unknownMixed => 'Unknown / mixed',
       InsightMetric.active => 'Active session time',

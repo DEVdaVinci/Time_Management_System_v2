@@ -13,10 +13,8 @@ Future<void> renameOccurrences(
   final rows = await db.query(source,
       columns: ['title'], where: 'id=?', whereArgs: [id]);
   if (rows.isEmpty || rows.single['title'] == name) return;
-  for (final table in ['current_activities', 'logs']) {
-    await db.update(table, {'title': name},
-        where: '$column=? AND title=?', whereArgs: [id, rows.single['title']]);
-  }
+  await ReviewStore.updateSharedOccurrences(db, {'title': name},
+      where: '$column=? AND title=?', whereArgs: [id, rows.single['title']]);
 }
 
 extension DailyStore on SQLitePilotStore {
@@ -124,10 +122,9 @@ extension DailyStore on SQLitePilotStore {
                   title: name,
                   description: original?.description ?? '',
                   archived: original?.archived ?? false)));
-          for (final table in ['logs', 'current_activities']) {
-            await db.update(table, {'taskId': id, 'definitionId': null},
-                where: 'definitionId=?', whereArgs: [id]);
-          }
+          await ReviewStore.updateSharedOccurrences(
+              db, {'taskId': id, 'definitionId': null},
+              where: 'definitionId=?', whereArgs: [id]);
           await db.delete('work_definitions', where: 'id=?', whereArgs: [id]);
         }
       } else {

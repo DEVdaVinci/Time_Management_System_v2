@@ -1,6 +1,7 @@
 import 'pilot_store.dart';
 import 'planning.dart';
 import 'review.dart';
+import 'day_plan.dart';
 import 'organization.dart';
 
 enum ActivityOutcome {
@@ -17,6 +18,7 @@ enum InsightGrouping { day, category, tag, entity }
 
 enum InsightMetric {
   elapsed,
+  work,
   productive,
   neutral,
   distracted,
@@ -77,6 +79,8 @@ class InsightSleep {
 
 class InsightBucket {
   Duration elapsed = Duration.zero;
+  Duration work = Duration.zero;
+  Duration unclassified = Duration.zero;
   final outcomes = <ActivityOutcome, Duration>{};
   final adherence = <Adherence, Duration>{};
   final contribution = <InsightContribution, Duration>{};
@@ -85,6 +89,7 @@ class InsightBucket {
 
   Duration duration(InsightMetric metric) => switch (metric) {
         InsightMetric.elapsed => elapsed,
+        InsightMetric.work => work,
         InsightMetric.productive => _outcome(ActivityOutcome.productive),
         InsightMetric.neutral => _outcome(ActivityOutcome.neutral),
         InsightMetric.distracted => _outcome(ActivityOutcome.distracted),
@@ -111,6 +116,13 @@ class InsightBucket {
     final outcome = outcomesHere.length == 1
         ? outcomesHere.single
         : ActivityOutcome.unknownMixed;
+    // Concurrent pursuits can disagree on adherence. A single qualifying log
+    // suffices to credit the elapsed interval as Work, exactly once.
+    if (evidence.any((e) => e.work == true)) {
+      work += duration;
+    } else if (evidence.any((e) => e.work == null)) {
+      unclassified += duration;
+    }
     elapsed += duration;
     outcomes.update(outcome, (v) => v + duration, ifAbsent: () => duration);
     adherence.update(aligned, (v) => v + duration, ifAbsent: () => duration);
@@ -241,7 +253,8 @@ class InsightReport {
 }
 
 class _Evidence {
-  const _Evidence(this.adherence, this.contribution, this.groups);
+  const _Evidence(this.adherence, this.contribution, this.groups, this.work);
+  final bool? work;
   final Adherence adherence;
   final InsightContribution contribution;
   final Map<InsightGrouping, Set<InsightGroup>> groups;
@@ -451,6 +464,7 @@ InsightReport calculateInsights(
     List<PilotCheckIn> checkIns = const [],
     List<InsightSleep> sleepSessions = const [],
     OrganizationSnapshot? organization,
+    WorkIndex? workIndex,
     String? category}) {
   final taskById = {for (final t in tasks) t.id: t};
   final definitionById = {for (final d in definitions) d.id: d};
@@ -465,8 +479,8 @@ InsightReport calculateInsights(
   };
   for (final log in logs) {
     final task = taskById[log.taskId];
-    final definition =
-        definitionById[definitionForLog?.call(log) ?? log.definitionId];
+    final definitionId = definitionForLog?.call(log) ?? log.definitionId;
+    final definition = definitionById[definitionId];
     final categoryGroups = taxonomy.categoriesFor(task, definition);
     if ((category != null &&
             !categoryGroups.any((group) => group.id == category)) ||
@@ -502,7 +516,8 @@ InsightReport calculateInsights(
       final evidence = _Evidence(
           assessment?.override ?? segment?.adherence ?? Adherence.unknown,
           _contribution(segment, assessment),
-          groups);
+          groups,
+          workIndex?.counts(log.taskId ?? definitionId));
       (startEvents[a] ??= []).add(evidence);
       (endEvents[b] ??= []).add(evidence);
       boundaries
