@@ -86,7 +86,7 @@ Future<SharedObject?> editShared(
                                 (object == null || object.kind == 'undefined')
                             ? (v) => update(() => kind = v!)
                             : null),
-                    DropdownButtonFormField(
+                    DropdownButtonFormField<WorkRule>(
                         value: rule,
                         decoration: const InputDecoration(labelText: 'Work'),
                         items: const [
