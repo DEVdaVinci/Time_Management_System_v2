@@ -1,15 +1,17 @@
 # Android 13 preview smoke. Use a disposable, stock English Pixel 3a profile only.
 # Start with: emulator -avd Pixel_3a_API_33_x86_64 -port 5580 -read-only -no-snapshot -no-window -no-audio -no-boot-anim
+# -RecoverSystemUi restarts a hung System UI on this disposable profile only.
 # Resume the synthetic session after an emulator startup warning with -Installed
 # (SHA-256 checked). -Stage Edit, Finish, Timeline, Day, Block or Today accepts
 # -Example with the generated name. Finish and Timeline use -CorrectedMinute
 # as the verified 12-hour hour * 60 + minute. Use the fresh profile by default.
-# Run: ./scripts/day-preview-smoke.ps1 -Apk ./build/app/outputs/flutter-apk/app-debug.apk
+# Run: ./scripts/day-preview-smoke.ps1 -Apk ./artifacts/tms-preview.apk
 # Close the temporary profile with adb -s emulator-5580 emu kill after testing.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Apk,
     [switch]$Installed,
+    [switch]$RecoverSystemUi,
     [ValidateSet('Capture','Edit','Finish','Timeline','Day','Block','Today')][string]$Stage = 'Capture',
     [int]$CorrectedMinute = -1,
     [ValidatePattern('^D[a-z0-9]{4,12}$')][string]$Example,
@@ -17,6 +19,7 @@ param(
     [string]$Avd = 'Pixel_3a_API_33_x86_64'
 )
 $ErrorActionPreference = 'Stop'
+$script:recovered = $false
 $adb = Join-Path $Sdk 'platform-tools/adb.exe'
 $package = 'com.devdavinci.time_management_system.preview'
 $serial = 'emulator-5580'
@@ -34,12 +37,27 @@ function Invoke-PreviewAdb {
 function Show-Check([string]$message) {
     Write-Output "PASS $([int]$watch.Elapsed.TotalSeconds)s  $message"
 }
-function Read-View {
+function Read-View([switch]$Launching) {
     $dump = (Invoke-PreviewAdb exec-out uiautomator dump /dev/tty) -join ''
     $start = $dump.IndexOf('<hierarchy')
     $end = $dump.LastIndexOf('</hierarchy>')
     if ($start -lt 0 -or $end -lt $start) { return }
     $xml = [xml]$dump.Substring($start, $end-$start+12)
+    # A cold boot on the stock English API 33 image can stall System UI.
+    # Wait can immediately re-open the same warning. With explicit recovery
+    # enabled, let the disposable AVD relaunch only its own System UI.
+    if ($Launching -and $RecoverSystemUi -and !$script:recovered -and $xml.SelectSingleNode("//node[@package='android' and @text=`"System UI isn't responding`"]")) {
+        $closeUi = $xml.SelectSingleNode("//node[@package='android' and @text='Close app' and @clickable='true']")
+        if ($closeUi -and $closeUi.GetAttribute('bounds') -match '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
+            $x = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
+            $y = [int](([int]$Matches[2] + [int]$Matches[4]) / 2)
+            $script:recovered = $true
+            Write-Verbose 'Restarting unresponsive System UI on the disposable AVD.'
+            $null = Invoke-PreviewAdb shell input tap $x $y
+            Start-Sleep -Seconds 2
+            return
+        }
+    }
     foreach ($node in $xml.SelectNodes('//node')) {
         $label = $node.GetAttribute('content-desc') + $node.GetAttribute('text')
         if (!$label) { $label = $node.GetAttribute('hint') }
@@ -56,9 +74,10 @@ function Read-View {
         }
     }
 }
-function Find-Label([string]$pattern) {
-    for ($try = 0; $try -lt 4; $try++) {
-        $script:view = @(Read-View)
+function Find-Label([string]$pattern, [switch]$Launching) {
+    $attempts = if ($Launching) { 12 } else { 4 }
+    for ($try = 0; $try -lt $attempts; $try++) {
+        $script:view = @(Read-View -Launching:$Launching)
         $node = $script:view | Where-Object { ($_.Text -replace '\r?\n',' | ') -match $pattern } | Select-Object -Last 1
         if ($node) { return $node }
         Start-Sleep -Milliseconds 500
@@ -67,8 +86,8 @@ function Find-Label([string]$pattern) {
     $labels = ($script:view.Text | Select-Object -Last 12) -join ', '
     throw "Could not find $pattern in the preview. Visible labels: $labels"
 }
-function Tap-Label([string]$pattern) {
-    $node = Find-Label $pattern
+function Tap-Label([string]$pattern, [switch]$Launching) {
+    $node = Find-Label $pattern -Launching:$Launching
     Write-Verbose "Tap $pattern $($node.X),$($node.Y)"
     Invoke-PreviewAdb shell input tap $node.X $node.Y
     Start-Sleep -Milliseconds 600
@@ -92,8 +111,9 @@ function Read-Time {
 function Preview-Log {
     if ($Stage -ne 'Timeline') {
         if ($Stage -eq 'Capture') {
-            Tap-Label '^Log( \||$)'
-            Tap-Label '^Quick capture$'
+            $entry = Find-Label '^(Log( \||$)|Quick capture$)' -Launching
+            if ($entry.Text -ne 'Quick capture') { Tap-Label '^Log( \||$)' -Launching }
+            Tap-Label '^Quick capture$' -Launching
             $null = Find-Label '^Quick capture$'
             Write-Example $sample
             Tap-Label '^Start$'
