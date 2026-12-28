@@ -26,59 +26,52 @@ void main() {
     try {
       await tester.pumpWidget(
           TimeManagementApp(store: store, device: device, cues: cues));
-      // SQLite FFI completes on the real event loop. Wait for the shell
-      // to be ready even on a busy runner instead of assuming a fixed delay.
-      final ready = find.byType(NavigationBar);
-      for (var pass = 0; pass < 80 && ready.evaluate().isEmpty; pass++) {
-        await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 25)));
+      // The shell renders before SQLite FFI finishes on the real event loop.
+      // Allow database callbacks to run while the loading spinner is visible.
+      Future<void> settleRoute() async {
         await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        final loading = find.byType(CircularProgressIndicator);
+        for (var pass = 0;
+            pass < 160 && loading.evaluate().isNotEmpty;
+            pass++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)));
+          await tester.pump();
+        }
+        expect(loading, findsNothing);
+        await tester.pumpAndSettle();
       }
-      expect(ready, findsOneWidget);
-      await tester.pumpAndSettle();
+
+      await settleRoute();
+      expect(find.byType(NavigationBar), findsOneWidget);
       await tester.ensureVisible(find.byTooltip('Life plan and goals'));
       await tester.pump();
       await tester.tap(find.byTooltip('Life plan and goals'));
-      await tester.pump();
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pump(const Duration(milliseconds: 400));
+      await settleRoute();
       expect(find.byType(PlanningHome), findsOneWidget);
       await tester.pageBack();
-      await tester.pumpAndSettle();
+      await settleRoute();
       await tester.tap(find.descendant(
           of: find.byType(NavigationBar), matching: find.text('Calendar')));
-      await tester.pumpAndSettle();
+      await settleRoute();
       await tester.tap(find.byTooltip('Schedule templates'));
-      await tester.pump();
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pump(const Duration(milliseconds: 400));
+      await settleRoute();
       expect(find.byType(TemplateHome), findsOneWidget);
       await tester.pageBack();
-      await tester.pumpAndSettle();
+      await settleRoute();
       await tester.tap(find.byTooltip('Settings'));
-      await tester.pumpAndSettle();
+      await settleRoute();
       await tester.tap(find.text('Daily review and break list'));
-      await tester.pump();
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pump(const Duration(milliseconds: 400));
+      await settleRoute();
       expect(find.byType(ReviewHome), findsOneWidget);
       await tester.pageBack();
-      await tester.pumpAndSettle();
+      await settleRoute();
       await tester.tap(find.text('Alarm and check-in presets'));
-      await tester.pump();
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pump(const Duration(milliseconds: 400));
+      await settleRoute();
       expect(find.byType(AlarmSettingsHome), findsOneWidget);
       await tester.pageBack();
-      await tester.pumpAndSettle();
+      await settleRoute();
       await tester.ensureVisible(find.text('Alarm and microphone permissions'));
       await tester.pump();
       await tester.tap(find.text('Alarm and microphone permissions'));
@@ -86,29 +79,21 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(DeviceSettings), findsOneWidget);
       await tester.pageBack();
-      await tester.pumpAndSettle();
+      await settleRoute();
       await tester.pageBack();
-      await tester.pumpAndSettle();
+      await settleRoute();
       await tester.tap(find.descendant(
           of: find.byType(NavigationBar), matching: find.text('Today')));
-      await tester.pumpAndSettle();
+      await settleRoute();
       await tester.ensureVisible(find.text('Check in'));
       await tester.pump();
       await tester.tap(find.text('Check in'));
-      await tester.pump();
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pump(const Duration(milliseconds: 400));
+      await settleRoute();
       expect(find.byType(ConfigurableCheckInHome), findsOneWidget);
       await tester.pageBack();
-      await tester.pumpAndSettle();
+      await settleRoute();
       await tester.tap(find.byTooltip('Voice'));
-      await tester.pump();
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
-      await tester.pump(const Duration(milliseconds: 400));
+      await settleRoute();
       expect(find.byType(VoicePanel), findsOneWidget);
     } finally {
       await tester.pumpWidget(const SizedBox());

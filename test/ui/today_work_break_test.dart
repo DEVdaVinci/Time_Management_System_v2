@@ -207,8 +207,8 @@ void main() {
           await voice.submit('start a break 15 minutes'), contains('canceled'));
       expect(asked, 15);
       expect(voice.pending, isFalse);
-      final at=DateTime.now();
-      final day=DateTime(at.year,at.month,at.day);
+      final at = DateTime.now();
+      final day = DateTime(at.year, at.month, at.day);
       await db.saveDay(DayPlan('agenda', 'Calendar', day, [
         DayBlock(id: 'b', name: 'Read the plan', minute: 0, minutes: 1440)
       ]));
