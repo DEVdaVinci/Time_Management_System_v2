@@ -502,6 +502,8 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
               start: activity.startedAt,
               end: _now,
               context: activity.context,
+              performedSteps: activity.performedSteps,
+              customTitle: activity.customTitle,
               notes: activity.notes),
       ];
 

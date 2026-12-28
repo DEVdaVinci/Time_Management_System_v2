@@ -165,6 +165,7 @@ void main() {
         await ready(tester, find.text('Edit activity'));
         await tester.enterText(field('Quick capture title'), 'Corrected');
         await tester.enterText(field('Notes (optional)'), 'Instance notes');
+        await tester.enterText(field('Steps performed'), 'Order\nPick up');
         await tap(tester, find.byTooltip('Decrease start minute'));
         await tap(tester, find.text('Save'));
         await ready(
@@ -177,6 +178,7 @@ void main() {
         expect(edited.startedAt.millisecondsSinceEpoch,
             at.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch);
         expect(edited.notes, 'Instance notes');
+        expect(edited.performedSteps, ['Order', 'Pick up']);
         expect(await tester.runAsync(db.logs), isEmpty);
         await tap(tester, find.text('Corrected').last);
         await ready(tester, find.text('Edit activity'));
@@ -192,6 +194,7 @@ void main() {
         await ready(tester, find.text('Nothing is running.'));
         final logged = (await tester.runAsync(db.logs))!.single;
         expect(logged.id, 'open');
+        expect(logged.performedSteps, edited.performedSteps);
         expect(logged.start, edited.startedAt);
         await tester.scrollUntilVisible(find.text('Corrected').last, 300,
             scrollable: find.byType(Scrollable).first);
@@ -207,6 +210,7 @@ void main() {
         expect(
             changed.end.difference(changed.start), const Duration(minutes: 17));
         expect(changed.notes, 'Instance notes');
+        expect(changed.performedSteps, logged.performedSteps);
       }, compact: compact);
     });
   }

@@ -46,6 +46,7 @@ void main() {
               title: i == 0 ? 'Custom' : 'Getting food',
               definitionId: 'food',
               notes: 'Trip $i',
+              customTitle: i == 0 || i == 1 ? true : null,
               performedSteps: ['Order $i', if (i.isEven) 'Wait', 'Collect $i'],
               start: at(8, i),
               end: at(9, i))
@@ -75,7 +76,10 @@ void main() {
           expect(log.notes, original.notes);
           expect(log.performedSteps, original.performedSteps);
           expect(
-              log.title, original.id == 'use0' ? 'Custom' : 'Picking up food');
+              log.title,
+              original.customTitle == true
+                  ? original.title
+                  : 'Picking up food');
           expect(log.taskId, task ? 'food' : null);
           expect(log.definitionId, task ? null : 'food');
         }

@@ -13,8 +13,10 @@ Future<void> renameOccurrences(
   final rows = await db.query(source,
       columns: ['title'], where: 'id=?', whereArgs: [id]);
   if (rows.isEmpty || rows.single['title'] == name) return;
+  // A custom title can match a later definition name by coincidence.
   await ReviewStore.updateSharedOccurrences(db, {'title': name},
-      where: '$column=? AND title=?', whereArgs: [id, rows.single['title']]);
+      where: '$column=? AND title=? AND COALESCE(customTitle,0)=0',
+      whereArgs: [id, rows.single['title']]);
 }
 
 extension DailyStore on SQLitePilotStore {

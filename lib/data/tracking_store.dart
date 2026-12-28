@@ -109,6 +109,8 @@ class TrackingStore {
         start: activity.startedAt,
         end: at,
         context: activity.context,
+        performedSteps: activity.performedSteps,
+        customTitle: activity.customTitle,
         notes: activity.notes);
     await db.insert('logs', log.toRow());
     await db.delete('current_activities', where: 'id=?', whereArgs: [id]);

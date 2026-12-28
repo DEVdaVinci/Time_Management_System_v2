@@ -123,6 +123,13 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
   late LogSubject? _subject;
   late final TextEditingController _title, _notes, _duration;
   late bool _approximateStart, _approximateEnd;
+  late final TextEditingController _performed;
+  bool? _customTitle;
+  List<String> get _performedSteps => _performed.text
+      .split('\n')
+      .map((step) => step.trim())
+      .where((step) => step.isNotEmpty)
+      .toList();
   String? _error;
   late CurrentActivity? _expected = widget.running;
   bool _finish = false, _busy = false;
@@ -151,13 +158,19 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
     final result = await editShared(context, store, old);
     if (result == null || !mounted) return;
     setState(() {
-      if (_title.text == old.title) _title.text = result.title;
+      if (_customTitle != true && _title.text == old.title) {
+        _title.text = result.title;
+      }
       if (_expected != null &&
           (_expected!.definitionId ?? _expected!.taskId) == old.id) {
         final last = _expected!;
         _expected = CurrentActivity(
             id: last.id,
-            title: last.title == old.title ? result.title : last.title,
+            title: last.customTitle != true && last.title == old.title
+                ? result.title
+                : last.title,
+            customTitle: last.customTitle,
+            performedSteps: last.performedSteps,
             startedAt: last.startedAt,
             context: last.context,
             notes: last.notes,
@@ -184,6 +197,12 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
         ? widget.initial
         : LogSubject(log.title,
             taskId: log.taskId, definitionId: log.definitionId);
+    _customTitle = log?.customTitle ?? widget.running?.customTitle;
+    _performed = TextEditingController(
+        text: (log?.performedSteps ??
+                widget.running?.performedSteps ??
+                const <String>[])
+            .join('\n'));
     _title = TextEditingController(text: _subject?.title ?? '');
     _notes = TextEditingController(
         text:
@@ -250,6 +269,8 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
           id: original?.id ?? newId(),
           title: _title.text.trim(),
           notes: _notes.text.trim(),
+          performedSteps: _performedSteps,
+          customTitle: _customTitle,
           context: original?.context ?? widget.mode,
           taskId: _subject?.taskId,
           definitionId: _subject?.definitionId,
@@ -306,6 +327,8 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
             definitionId: _subject?.definitionId,
             title: _title.text.trim(),
             notes: _notes.text.trim(),
+            performedSteps: _performedSteps,
+            customTitle: _customTitle,
             start: _start,
             end: _end,
             latestStart: latestStart,
@@ -347,7 +370,9 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
                                   _shared = null;
                                   _subject = selected.single;
                                   _resolve();
-                                  _title.text = _subject!.title;
+                                  if (_customTitle != true) {
+                                    _title.text = _subject!.title;
+                                  }
                                 });
                               }
                             }),
@@ -366,6 +391,13 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
                         ],
                         TextFormField(
                             controller: _title,
+                            onChanged: (text) {
+                              final linked = _shared?.title ?? _subject?.title;
+                              _customTitle = _subject?.provisional == false &&
+                                      text.trim() != linked
+                                  ? true
+                                  : null;
+                            },
                             decoration: InputDecoration(
                                 labelText: _subject?.provisional == false
                                     ? 'Log title'
@@ -474,6 +506,13 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
                             decoration: const InputDecoration(
                                 labelText: 'Notes (optional)'),
                             maxLines: 2),
+                        TextField(
+                            controller: _performed,
+                            decoration: const InputDecoration(
+                                labelText: 'Steps performed',
+                                hintText: 'One step per line'),
+                            maxLines: 4,
+                            minLines: 1),
                         if (_error != null)
                           Text(_error!,
                               style: TextStyle(
@@ -492,6 +531,7 @@ class _ActivityLogEditorState extends State<_ActivityLogEditor> {
   void dispose() {
     _title.dispose();
     _notes.dispose();
+    _performed.dispose();
     _duration.dispose();
     super.dispose();
   }
