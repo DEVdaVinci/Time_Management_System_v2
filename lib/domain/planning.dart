@@ -96,15 +96,21 @@ class WorkGraph {
       }
       pending.remove(id);
       visited.add(id);
-      if (item.kind == WorkKind.activity &&
-          !(item.standalone && item.components.isEmpty) &&
-          leafIds(id).length < 2) {
-        throw ArgumentError('An activity needs two distinct actions.');
+      if (item.kind == WorkKind.activity) {
+        _checkActivity(item, leafIds(id));
       }
     }
 
     for (final id in items.keys) {
       visit(id);
+    }
+  }
+
+  void _checkActivity(WorkDefinition item, Set<String> leaves) {
+    if (item.kind == WorkKind.activity &&
+        !(item.standalone && item.components.isEmpty) &&
+        leaves.length < 2) {
+      throw ArgumentError('An activity needs two distinct actions.');
     }
   }
 
@@ -122,6 +128,9 @@ class WorkGraph {
     final result = <PilotStep>[];
     Set<String> add(String id, String? parentId, bool required) {
       final item = items[id] ?? (throw ArgumentError('Unknown definition.'));
+      if (item.kind == WorkKind.undefined) {
+        throw ArgumentError('Define the type before scheduling task steps.');
+      }
       if (item.archived) {
         throw ArgumentError('An archived definition cannot be scheduled.');
       }
@@ -146,14 +155,11 @@ class WorkGraph {
           parentId: parentId,
           sourceId: id,
           required: required));
-      if (item.components.isEmpty) return {id};
-      final leaves = <String>{};
+      final leaves = <String>{if (item.components.isEmpty) id};
       for (final child in item.components) {
         leaves.addAll(add(child.childId, stepId, child.required));
       }
-      if (item.kind == WorkKind.activity && leaves.length < 2) {
-        throw ArgumentError('Resolved activity needs two distinct actions.');
-      }
+      _checkActivity(item, leaves);
       return leaves;
     }
 
@@ -589,7 +595,11 @@ FocusResult resolveFocus(
     void definition(String id) {
       final current = work.items[id];
       if (current == null) return;
-      final key = '${current.kind.name}:$id';
+      // Reusable objects without a declared type use the activity slot in
+      // the existing selector until they are classified.
+      final kind =
+          current.kind == WorkKind.undefined ? WorkKind.activity : current.kind;
+      final key = '${kind.name}:$id';
       if (!keys.add(key) && id != rule.ref) return;
       for (final child in current.components) {
         definition(child.childId);

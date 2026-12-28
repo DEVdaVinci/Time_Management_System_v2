@@ -8,26 +8,52 @@ class WorkIndex {
       List<Goal> goals, this.rules) {
     final byTask = {for (final t in tasks) t.id: t};
     final byDefinition = {for (final d in definitions) d.id: d};
+    final byGoal = {for (final goal in goals) goal.id: goal};
+
+    // Follow goal ancestry regardless of storage order. Only actual task steps
+    // are evidence of which alternative the user chose for a generalized slot.
+    final goalPaths = <String, String>{};
+    String goalPath(Goal goal) {
+      final cached = goalPaths[goal.id];
+      if (cached != null) return cached;
+      goalPaths[goal.id] = goal.title;
+      for (final parentId in goal.parentIds) {
+        final parent = byGoal[parentId];
+        if (parent != null) {
+          return goalPaths[goal.id] = '${goalPath(parent)} via ${goal.title}';
+        }
+      }
+      return goal.title;
+    }
+
     void connect(String id, String path) {
       if (paths.containsKey(id)) return;
       paths[id] = path;
-      for (final child
-          in byDefinition[id]?.components ?? const <WorkComponent>[]) {
-        connect(child.childId, '$path via ${byDefinition[id]!.title}');
+      final definition = byDefinition[id];
+      if (definition != null) {
+        for (final child in definition.components) {
+          connect(child.childId, '$path via ${definition.title}');
+        }
       }
-      for (final step in byTask[id]?.steps ?? const <PilotStep>[]) {
-        if (step.sourceId != null) {
-          connect(step.sourceId!, '$path via ${byTask[id]!.title}');
+      final task = byTask[id];
+      if (task != null) {
+        for (final step in task.steps) {
+          if (step.sourceId != null) {
+            connect(step.sourceId!, '$path via ${task.title}');
+          }
         }
       }
     }
 
     for (final goal in goals) {
-      for (final id in {
-        ...goal.taskIds,
-        for (final c in goal.criteria) ...c.taskIds
-      }) {
-        connect(id, goal.title);
+      final path = goalPath(goal);
+      for (final criterion in goal.criteria) {
+        for (final id in criterion.taskIds) {
+          connect(id, '$path via ${criterion.title}');
+        }
+      }
+      for (final id in goal.taskIds) {
+        connect(id, path);
       }
     }
   }
@@ -43,12 +69,17 @@ class WorkIndex {
         WorkRule.exclude => 'Excluded from Work by you',
         _ => paths.containsKey(id) ? 'Work · ${paths[id]}' : 'Work unclassified'
       };
+
+  /// Union exact Work intervals clipped to the requested half-open period.
+  /// Distinct endpoints specified as bounds denote uncertainty even when the
+  /// user supplied a known duration: overlap cannot be determined in that case.
   Duration total(Iterable<PilotLog> logs, DateTime from, DateTime to) =>
       elapsedCoverage([
         for (final l in logs)
           if (counts(l.taskId ?? l.definitionId) == true &&
-              l.latestStart == null &&
-              l.latestEnd == null &&
+              (l.latestStart == null ||
+                  l.latestStart!.isAtSameMomentAs(l.start)) &&
+              (l.latestEnd == null || l.latestEnd!.isAtSameMomentAs(l.end)) &&
               l.start.isBefore(to) &&
               l.end.isAfter(from))
             PilotLog(
@@ -183,29 +214,36 @@ class DayPlan {
   }
 
   void validate() {
+    schedule();
+  }
+
+  void _validateFields() {
     final seen = <String>{};
-    if (id.isEmpty || title.trim().isEmpty) {
+    if (id.trim().isEmpty || title.trim().isEmpty) {
       throw const FormatException('Name the plan.');
     }
     for (final b in blocks) {
-      if (b.id.isEmpty ||
+      if (b.id.trim().isEmpty ||
           b.name.trim().isEmpty ||
           b.type.trim().isEmpty ||
           b.minutes <= 0 ||
           b.window < 0 ||
           b.minute < 0 ||
           b.minute >= 1440 ||
-          b.minutes + b.window > 1440 ||
+          b.minutes > 1440 ||
+          b.window > 1440 - b.minutes ||
           b.offset < 0 ||
+          b.offset > 0x7fffffffffffffff ~/ Duration.microsecondsPerMinute ||
           b.after != null && !seen.contains(b.after) ||
           !seen.add(b.id)) {
         throw const FormatException('Check block names, order and timing.');
       }
       for (final i in b.items) {
         if ((i.choice != null &&
-                (i.choice!.isEmpty || i.ref.startsWith('object:'))) ||
+                (i.choice!.trim().isEmpty || i.ref.startsWith('object:'))) ||
             (i.status == 'done' && i.selected == null) ||
-            !RegExp(r'^(object|category|focus|activity):.+').hasMatch(i.ref) ||
+            !RegExp(r'^(object|category|focus|activity):.*\S')
+                .hasMatch(i.ref) ||
             i.minutes < 0 ||
             !{'pending', 'done', 'skipped'}.contains(i.status)) {
           throw const FormatException('Invalid plan item.');
@@ -215,7 +253,15 @@ class DayPlan {
   }
 
   List<PilotBlock> schedule() {
-    validate();
+    _validateFields();
+    try {
+      return _schedule();
+    } on ArgumentError {
+      throw const FormatException('Block timing exceeds the calendar range.');
+    }
+  }
+
+  List<PilotBlock> _schedule() {
     final day = date ?? DateTime(2000);
     final scheduled = <String, PilotBlock>{};
     for (final b in blocks) {
@@ -241,8 +287,8 @@ class DayPlan {
           ],
           allowedCategories: [
             for (final i in b.items)
-              if (i.ref.startsWith('category:') && i.ref != 'category:*')
-                i.ref.substring(9)
+              if (i.selected == null)
+                i.ref.startsWith('category:') ? i.ref.substring(9) : i.ref
           ]);
     }
     return scheduled.values.toList();
