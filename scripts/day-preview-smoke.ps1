@@ -1,10 +1,18 @@
 # Android 13 preview smoke. Use a disposable, stock English Pixel 3a profile only.
 # Start with: emulator -avd Pixel_3a_API_33_x86_64 -port 5580 -read-only -no-snapshot -no-window -no-audio -no-boot-anim
+# Resume the synthetic session after an emulator startup warning with -Installed
+# (SHA-256 checked). -Stage Edit, Finish, Timeline, Day, Block or Today accepts
+# -Example with the generated name. Finish and Timeline use -CorrectedMinute
+# as the verified 12-hour hour * 60 + minute. Use the fresh profile by default.
 # Run: ./scripts/day-preview-smoke.ps1 -Apk ./build/app/outputs/flutter-apk/app-debug.apk
 # Close the temporary profile with adb -s emulator-5580 emu kill after testing.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Apk,
+    [switch]$Installed,
+    [ValidateSet('Capture','Edit','Finish','Timeline','Day','Block','Today')][string]$Stage = 'Capture',
+    [int]$CorrectedMinute = -1,
+    [ValidatePattern('^D[a-z0-9]{4,12}$')][string]$Example,
     [string]$Sdk = (Join-Path $env:USERPROFILE 'AppData/Local/Android/Sdk'),
     [string]$Avd = 'Pixel_3a_API_33_x86_64'
 )
@@ -14,6 +22,8 @@ $package = 'com.devdavinci.time_management_system.preview'
 $serial = 'emulator-5580'
 $watch = [Diagnostics.Stopwatch]::StartNew()
 $sample = "Demo$([guid]::NewGuid().ToString('N').Substring(0,6))"
+if ($Example) { $sample = $Example }
+if ($Stage -ne 'Capture' -and (!$Installed -or !$Example)) { throw 'Resume only with the installed preview and synthetic example.' }
 $block = "Plan$sample"
 
 function Invoke-PreviewAdb {
@@ -32,6 +42,9 @@ function Read-View {
     $xml = [xml]$dump.Substring($start, $end-$start+12)
     foreach ($node in $xml.SelectNodes('//node')) {
         $label = $node.GetAttribute('content-desc') + $node.GetAttribute('text')
+        if (!$label) { $label = $node.GetAttribute('hint') }
+        if (!$label -and $node.GetAttribute('class') -eq 'android.widget.EditText') { $label = '<empty>' }
+        if (!$label -and $node.GetAttribute('class') -eq 'android.widget.Button') { $label = '<icon>' }
         if (!$label -or $node.GetAttribute('package') -ne $package) { continue }
         if ($node.GetAttribute('bounds') -match '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
             [PSCustomObject]@{
@@ -56,11 +69,15 @@ function Find-Label([string]$pattern) {
 }
 function Tap-Label([string]$pattern) {
     $node = Find-Label $pattern
+    Write-Verbose "Tap $pattern $($node.X),$($node.Y)"
     Invoke-PreviewAdb shell input tap $node.X $node.Y
     Start-Sleep -Milliseconds 600
 }
 function Write-Example([string]$name) {
-    Invoke-PreviewAdb shell input text $name
+    foreach ($key in $name.ToCharArray()) {
+        Invoke-PreviewAdb shell input text "$key"
+        Start-Sleep -Milliseconds 190
+    }
     Start-Sleep -Milliseconds 500
     if (Invoke-PreviewAdb shell dumpsys input_method | Select-String 'mInputShown=true') {
         Invoke-PreviewAdb shell input keyevent 4
@@ -73,24 +90,41 @@ function Read-Time {
     [int]$pair[0].Text * 60 + [int]$pair[1].Text
 }
 function Preview-Log {
-    Tap-Label '^Log( \||$)'
-    Tap-Label '^Quick capture$'
-    $null = Find-Label '^Quick capture$'
-    Write-Example $sample
-    Tap-Label '^Start$'
-    Tap-Label "^$sample( \||$)"
-    $null = Find-Label '^Finish activity$'
-    $at = Read-Time
-    Tap-Label '^Decrease start minute$'
-    Tap-Label '^Save$'
-    Tap-Label "^$sample( \||$)"
-    $null = Find-Label '^Finish activity$'
-    $earlier = Read-Time
-    if (($at - $earlier + 720) % 720 -ne 1) { throw 'Start correction did not persist.' }
-    Show-Check 'Changed the start by one minute, saved, reopened, and confirmed it was still running.'
-    Tap-Label '^Cancel$'
-    Tap-Label "^End $sample$"
-    $null = Find-Label 'Nothing is running'
+    if ($Stage -ne 'Timeline') {
+        if ($Stage -eq 'Capture') {
+            Tap-Label '^Log( \||$)'
+            Tap-Label '^Quick capture$'
+            $null = Find-Label '^Quick capture$'
+            Write-Example $sample
+            Tap-Label '^Start$'
+            $null = Find-Label "^End $sample$"
+            Tap-Label "^$sample( \||$)"
+        }
+        if ($Stage -ne 'Finish') {
+            $null = Find-Label '^Finish activity$'
+            $at = Read-Time
+            $minute = @($script:view | Where-Object { $_.Editable -and $_.Text -match '^\d{1,2}$' })[1]
+            # Flutter time arrows are adjacent to the numeric input on this AVD.
+            Invoke-PreviewAdb shell input tap $minute.X ($minute.Y + 143)
+            Start-Sleep -Milliseconds 750
+            $null = Find-Label '^Finish activity$'
+            if (($at - (Read-Time) + 720) % 720 -ne 1) { throw 'Minute step did not change the start.' }
+            Tap-Label '^Save$'
+            Tap-Label "^$sample( \||$)"
+            $null = Find-Label '^Finish activity$'
+            $earlier = Read-Time
+            if (($at - $earlier + 720) % 720 -ne 1) { throw 'Start correction did not persist.' }
+            Show-Check 'Changed the start by one minute, saved, reopened, and confirmed it was still running.'
+            Tap-Label '^Cancel$'
+            Tap-Label "^End $sample$"
+        } else {
+            if ($CorrectedMinute -lt 0) { throw 'Provide a verified corrected time.' }
+            $earlier = $CorrectedMinute
+        }
+        Tap-Label '^End selected$'
+        $null = Find-Label 'Nothing is running'
+        Swipe-Up
+    } else { $earlier = $CorrectedMinute }
     Tap-Label "^$sample( \||$)"
     $null = Find-Label '^End$'
     if ((Read-Time) -ne $earlier) { throw 'Finalization lost the corrected start.' }
@@ -102,36 +136,43 @@ function Swipe-Up {
     Start-Sleep -Milliseconds 750
 }
 function Preview-Day {
-    Tap-Label '^Calendar( \||$)'
-    Tap-Label '^Build day$'
-    Tap-Label '^Add block$'
-    Tap-Label '^Block name$'
-    Write-Example $block
-    # The default 09:00 block should cover the present time. On an earlier
-    # clock, choose midnight through the Material clock picker instead.
-    if ([int](Invoke-PreviewAdb shell date +%H) -lt 9) {
-        Tap-Label 'Earliest start'
-        Tap-Label '^12( hours?)?$'
-        Tap-Label '^OK$'
+    if ($Stage -ne 'Today') {
+        if ($Stage -ne 'Block') {
+            Tap-Label '^Calendar( \||$)'
+            Tap-Label '^Build day$'
+            Tap-Label '^Add block$'
+        }
+        Tap-Label '^(Block name|<empty>)$'
+        Write-Example $block
+        # The default 09:00 block should cover the present time. On an earlier
+        # clock, choose midnight through the Material clock picker instead.
+        if ([int](Invoke-PreviewAdb shell date +%H) -lt 9) {
+            Tap-Label 'Earliest start'
+            Tap-Label '^12( hours?)?$'
+            Tap-Label '^OK$'
+        }
+        Tap-Label '^(60|Duration \(min\))$'
+        Invoke-PreviewAdb shell input keyevent 123 67 67
+        Write-Example '900'
+        Tap-Label '^Add group$'
+        Swipe-Up
+        Tap-Label '^Add items$'
+        Tap-Label "^$sample( \||$)"
+        Tap-Label '^Add \(1\)$'
+        Tap-Label '^Done$'
+        Tap-Label '^Preview day$'
+        $null = Find-Label '900 min'
+        Tap-Label '^Apply day$'
+        Tap-Label '^Today \| Tab 1'
     }
-    Tap-Label 'Duration \(min\)'
-    Invoke-PreviewAdb shell input keyevent 123 67 67
-    Write-Example '900'
-    Tap-Label '^Add group$'
-    Swipe-Up
-    Tap-Label '^Add items$'
-    Tap-Label "^$sample( \||$)"
-    Tap-Label '^Add \(1\)$'
-    Tap-Label '^Done$'
-    Tap-Label '^Preview day$'
-    $null = Find-Label "$block.*900 min"
-    Tap-Label '^Apply day$'
-    Tap-Label '^Today \| Tab 1'
-    $null = Find-Label "$block.*min left"
-    if (!($script:view | Where-Object { $_.Text -match "^$sample.*Ready" })) { Swipe-Up }
-    $null = Find-Label "^$sample.*Ready"
+    $null = Find-Label "^Plan.*min left"
+    if (!($script:view | Where-Object { $_.Text -match "$sample[\s\S]*Ready" })) { Swipe-Up }
+    $card = Find-Label "$sample.*Ready"
     Show-Check 'Applied a named block and saw the same object ready in Today.'
-    Tap-Label '^Start activity$'
+    # Flutter exposes the play and menu icons as sibling buttons inside this card.
+    $buttons = @($script:view | Where-Object { $_.Text -in '<icon>','Start activity','Show menu' -and [math]::Abs($_.Y-$card.Y) -lt 100 } | Sort-Object X)
+    if ($buttons.Count -ne 2) { throw 'Expected play and menu controls for the scheduled item.' }
+    Invoke-PreviewAdb shell input tap $buttons[0].X $buttons[0].Y
     Tap-Label '^Start$'
     Tap-Label '^Log( \||$)'
     $null = Find-Label "^End $sample$"
@@ -155,9 +196,18 @@ if (@($machine).Count -ne 1 -or @(Invoke-PreviewAdb emu avd name)[0].Trim() -ne 
     throw 'Start an isolated read-only emulator at port 5580.'
 }
 if ((Invoke-PreviewAdb shell getprop sys.boot_completed).Trim() -ne '1') { throw 'Wait for the test profile to boot.' }
-if (Invoke-PreviewAdb shell pm list packages $package) { throw 'Use a fresh read-only AVD without a preview installation.' }
-
-Invoke-PreviewAdb install $Apk
-$null = Invoke-PreviewAdb shell am start -W -n "$package/com.devdavinci.time_management_system.MainActivity"
-Preview-Log
+if ($Installed) {
+    # Retry a cold start only when the installed preview is the exact specified APK.
+    $path = (Invoke-PreviewAdb shell pm path $package) -replace '^package:', ''
+    if ($path -notmatch '^/data/app/[^ ]+/base\.apk$') { throw 'Expected installed preview APK.' }
+    $digest = ((Invoke-PreviewAdb shell sha256sum $path) -split '\s+')[0]
+    if ($digest -ne (Get-FileHash -LiteralPath $Apk).Hash) { throw 'Preview hash mismatch.' }
+} else {
+    if (Invoke-PreviewAdb shell pm list packages $package) { throw 'Use a fresh read-only AVD without a preview installation.' }
+    Invoke-PreviewAdb install $Apk
+}
+if ($Stage -eq 'Capture') {
+    $null = Invoke-PreviewAdb shell am start -W -n "$package/com.devdavinci.time_management_system.MainActivity"
+}
+if ($Stage -notin 'Day','Block','Today') { Preview-Log }
 Preview-Day
