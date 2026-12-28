@@ -166,12 +166,22 @@ function Preview-Day {
         Tap-Label '^Today \| Tab 1'
     }
     $null = Find-Label "^Plan.*min left"
-    if (!($script:view | Where-Object { $_.Text -match "$sample[\s\S]*Ready" })) { Swipe-Up }
-    $card = Find-Label "$sample.*Ready"
+    # The first lines of a Ready card may be visible while the play and
+    # menu buttons are still below the navigation bar. Re-read after a swipe.
+    for ($pass = 0; $pass -lt 2; $pass++) {
+        $card = $script:view | Where-Object { $_.Text -match "$sample[\s\S]*Ready" } | Select-Object -Last 1
+        if ($card) {
+            $buttons = @($script:view | Where-Object {
+                $_.Text -in '<icon>','Start activity','Show menu' -and
+                    [math]::Abs($_.Y - $card.Y) -lt 100
+            } | Sort-Object X)
+            if ($buttons.Count -eq 2) { break }
+        }
+        if ($pass -eq 1) { throw 'Expected the scheduled item with play and menu controls in view.' }
+        Swipe-Up
+        $null = Find-Label "$sample.*Ready"
+    }
     Show-Check 'Applied a named block and saw the same object ready in Today.'
-    # Flutter exposes the play and menu icons as sibling buttons inside this card.
-    $buttons = @($script:view | Where-Object { $_.Text -in '<icon>','Start activity','Show menu' -and [math]::Abs($_.Y-$card.Y) -lt 100 } | Sort-Object X)
-    if ($buttons.Count -ne 2) { throw 'Expected play and menu controls for the scheduled item.' }
     Invoke-PreviewAdb shell input tap $buttons[0].X $buttons[0].Y
     Tap-Label '^Start$'
     Tap-Label '^Log( \||$)'
