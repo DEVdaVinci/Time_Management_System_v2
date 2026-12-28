@@ -15,10 +15,12 @@ class PlanChoices {
   final Map<String, SharedObject> objects;
   final Map<String, String> labels;
   final Map<String, Set<String>> pools;
-  static Future<PlanChoices> load(SQLitePilotStore store) async {
-    final objects = await sharedObjects(store);
-    final tasks = await store.tasks();
+  static Future<PlanChoices> load(SQLitePilotStore store,
+      {List<PilotTask>? tasks, WorkIndex? workIndex}) async {
+    tasks ??= await store.tasks();
     final defs = await store.planning.definitions();
+    final objects = await sharedObjects(store,
+        tasks: tasks, workIndex: workIndex, definitions: defs);
     final goals = GoalGraph(await store.planning.goals(), tasks);
     final graph = WorkGraph(defs);
     final org = await store.organization.snapshot();
@@ -67,6 +69,15 @@ class PlanChoices {
     return PlanChoices(objects, labels, pools);
   }
 
+  bool usable(PlanItem item) {
+    final object = objects[item.selected];
+    return object != null &&
+        !object.archived &&
+        (item.ref.startsWith('object:') ||
+            !item.pending ||
+            pools[item.ref]?.contains(object.id) == true);
+  }
+
   String name(PlanItem i) =>
       objects[i.selected]?.title ?? labels[i.ref] ?? 'Unavailable item';
   Iterable<SharedObject> eligible(PlanItem i) => [
@@ -108,10 +119,32 @@ class _DayBuilderState extends State<DayBuilder> {
     }
   }
 
-  String clock(DateTime d) => TimeOfDay.fromDateTime(d).format(context);
+  String clock(DateTime d) {
+    final local = d.toLocal();
+    final time = TimeOfDay.fromDateTime(local).format(context);
+    return DateUtils.isSameDay(local, widget.date)
+        ? time
+        : '${date(local)} $time';
+  }
+
   String date(DateTime d) =>
       MaterialLocalizations.of(context).formatMediumDate(d);
   Future<void> load({bool template = false}) async {
+    if (saving) return;
+    setState(() => saving = true);
+    try {
+      await _loadOptions(template: template);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not load the plan. $error')));
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  Future<void> _loadOptions({required bool template}) async {
     final plans = await widget.store.dayPlans();
     final choices = <String, DayPlan>{
       for (final p in plans)
@@ -207,10 +240,20 @@ class _DayBuilderState extends State<DayBuilder> {
         title: template ? 'Apply template' : 'Copy day',
         options: [for (final p in choices.values) (p.id, p.title)]);
     if (id == null || !mounted) return;
-    setState(() => blocks.addAll(choices[id]!.copyBlocks()));
+    final copied = choices[id]!.copyBlocks();
+    DayPlan(plan.id, plan.title, plan.date, [...blocks, ...copied]).schedule();
+    setState(() => blocks.addAll(copied));
+  }
+
+  void detach(DayBlock copy, PilotBlock entry) {
+    copy.minute = entry.start.hour * 60 + entry.start.minute;
+    copy.window = entry.latestStart?.difference(entry.start).inMinutes ?? 0;
+    copy.after = null;
+    copy.offset = 0;
   }
 
   Future<void> saveTemplate(List<DayBlock> selected) async {
+    if (saving) return;
     var title = selected.length == 1 ? selected.single.name : '';
     final name = await showDialog<String>(
         context: context,
@@ -227,35 +270,49 @@ class _DayBuilderState extends State<DayBuilder> {
                       onPressed: () => Navigator.pop(ctx),
                       child: const Text('Cancel')),
                   FilledButton(
-                      onPressed: () => Navigator.pop(ctx, title),
+                      onPressed: () {
+                        if (title.isEmpty) {
+                          ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(
+                              content: Text('Enter a template name.')));
+                          return;
+                        }
+                        Navigator.pop(ctx, title);
+                      },
                       child: const Text('Save'))
                 ]));
     if (name == null || name.isEmpty || !mounted) return;
-    final copies = DayPlan(newId(), name, null, selected).copyBlocks();
-    if (selected.length == 1 && selected.first.after != null) {
-      copies.first.minute = plan
-              .schedule()[blocks.indexOf(selected.first)]
-              .start
-              .difference(widget.date)
-              .inMinutes %
-          1440;
-    }
-    await widget.store.saveDay(DayPlan(newId(), name, null, copies));
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Template saved')));
+    setState(() => saving = true);
+    try {
+      final source = DayPlan(newId(), name, null, selected);
+      final copies = source.copyBlocks();
+      if (selected.length == 1 && selected.single.after != null) {
+        detach(copies.first, plan.schedule()[blocks.indexOf(selected.first)]);
+      }
+      await widget.store
+          .saveDay(DayPlan(source.id, name, null, copies), createOnly: true);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            behavior: SnackBarBehavior.floating,
+            margin: EdgeInsets.fromLTRB(12, 8, 12, 76),
+            content: Text('Template saved')));
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not save the template. $error')));
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
     }
   }
 
   Future<void> edit([DayBlock? original]) async {
+    final start = blocks.isEmpty ? null : plan.schedule().last.end;
     final b = original == null
         ? DayBlock(
             id: newId(),
             name: '',
-            minute: blocks.isEmpty
-                ? 540
-                : plan.schedule().last.end.difference(widget.date).inMinutes %
-                    1440)
+            minute: blocks.isEmpty ? 540 : start!.hour * 60 + start.minute)
         : DayBlock.fromRow(original.toRow());
     final result = await Navigator.push<DayBlock>(
         context,
@@ -267,6 +324,21 @@ class _DayBuilderState extends State<DayBuilder> {
                 widget.store)));
     if (result == null || !mounted) return;
     final updated = await PlanChoices.load(widget.store);
+    final candidate = [...blocks];
+    if (original == null) {
+      candidate.add(result);
+    } else {
+      candidate[blocks.indexOf(original)] = result;
+    }
+    try {
+      DayPlan(plan.id, plan.title, plan.date, candidate).schedule();
+    } on FormatException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+      return;
+    }
     if (!mounted) return;
     setState(() {
       options = updated;
@@ -279,6 +351,7 @@ class _DayBuilderState extends State<DayBuilder> {
   }
 
   Future<void> preview() async {
+    if (saving) return;
     setState(() => saving = true);
     try {
       final entries = plan.schedule();
@@ -286,27 +359,50 @@ class _DayBuilderState extends State<DayBuilder> {
           .where((e) => !e.id.startsWith('plan:${plan.id}:'))
           .toList();
       if (!mounted) return;
+      final byId = {for (final b in blocks) b.id: b};
       final lines = <String>[];
       final warnings = <String>[];
       for (final pair in entries.indexed) {
         final e = pair.$2, b = blocks[pair.$1];
         lines.add(
             '${clock(e.start)} – ${clock(e.latestEnd ?? e.end)}  ${b.name} · ${b.minutes} min');
-        if (b.groups.isNotEmpty && b.items.isEmpty) {
+        for (final group in b.groups) {
+          final names = group.items
+              .map(
+                  (i) => '${options.name(i)}${i.required ? '' : ' (optional)'}')
+              .join(group.ordered ? ' then ' : ', ');
+          lines.add('${group.ordered ? 'In order' : 'Any order'}: $names');
+        }
+        if (b.items.isEmpty) {
           warnings.add('${b.name} has no items.');
         }
         for (final i in b.items) {
-          if (i.selected == null && options.eligible(i).isEmpty) {
+          if (i.selected != null && !options.usable(i)) {
+            warnings.add(
+                '${options.name(i)} is unavailable. Edit ${b.name} before starting.');
+          } else if (i.selected == null && options.eligible(i).isEmpty) {
             warnings.add('${options.name(i)} has no eligible items.');
           }
         }
         final total = b.items.fold<int>(0, (v, i) => v + i.minutes);
+        final required = b.items
+            .where((i) => i.required)
+            .fold<int>(0, (v, i) => v + i.minutes);
         if (total > b.minutes) {
-          warnings
-              .add('${b.name} exceeds capacity by ${total - b.minutes} min.');
+          warnings.add(required > b.minutes
+              ? '${b.name} exceeds capacity by ${required - b.minutes} min for required items.'
+              : '${b.name} exceeds capacity by ${total - b.minutes} min if you include every optional item.');
+        }
+        // A relative block follows every ancestor, even if their
+        // flexible time windows overlap.
+        final anchors = <String>{};
+        var anchor = b.after;
+        while (anchor != null) {
+          anchors.add('plan:${plan.id}:$anchor');
+          anchor = byId[anchor]?.after;
         }
         for (final other in [...others, ...entries.take(pair.$1)]) {
-          if (other.id == 'plan:${plan.id}:${b.after}') continue;
+          if (anchors.contains(other.id)) continue;
           if (e.start.isBefore(other.latestEnd ?? other.end) &&
               other.start.isBefore(e.latestEnd ?? e.end)) {
             final title = blocks
@@ -315,7 +411,13 @@ class _DayBuilderState extends State<DayBuilder> {
                     ?.name ??
                 options.objects[other.taskId]?.title ??
                 other.contextLabel;
-            warnings.add('${b.name} overlaps $title at ${clock(other.start)}.');
+            final from = e.start.isAfter(other.start) ? e.start : other.start;
+            final to =
+                (e.latestEnd ?? e.end).isBefore(other.latestEnd ?? other.end)
+                    ? (e.latestEnd ?? e.end)
+                    : (other.latestEnd ?? other.end);
+            warnings.add(
+                '${b.name} overlaps $title at ${clock(from)} to ${clock(to)}.');
           }
         }
       }
@@ -352,7 +454,9 @@ class _DayBuilderState extends State<DayBuilder> {
                             : 'Apply with conflicts'))
                   ]));
       if (ok == true) {
-        await widget.store.saveDay(plan);
+        if (!mounted) return;
+        await widget.store.saveDay(plan,
+            expected: widget.source, createOnly: widget.source == null);
         if (mounted) Navigator.pop(context);
       }
     } catch (e) {
@@ -374,15 +478,18 @@ class _DayBuilderState extends State<DayBuilder> {
             child: Column(children: [
           Wrap(spacing: 8, children: [
             FilledButton.icon(
-                onPressed: () => edit(),
+                onPressed: saving ? null : () => edit(),
                 icon: const Icon(Icons.add),
                 label: const Text('Add block')),
-            TextButton(onPressed: load, child: const Text('Copy day')),
             TextButton(
-                onPressed: () => load(template: true),
+                onPressed: saving ? null : load, child: const Text('Copy day')),
+            TextButton(
+                onPressed: saving ? null : () => load(template: true),
                 child: const Text('Apply template')),
             TextButton(
-                onPressed: blocks.isEmpty ? null : () => saveTemplate(blocks),
+                onPressed: saving || blocks.isEmpty
+                    ? null
+                    : () => saveTemplate(blocks),
                 child: const Text('Save day as template'))
           ]),
           Expanded(
@@ -440,14 +547,8 @@ class _DayBuilderState extends State<DayBuilder> {
                                           setState(() {
                                             for (final x in blocks.where(
                                                 (x) => x.after == b.id)) {
-                                              x.minute =
-                                                  entries[blocks.indexOf(x)]
-                                                          .start
-                                                          .difference(
-                                                              widget.date)
-                                                          .inMinutes %
-                                                      1440;
-                                              x.after = null;
+                                              detach(x,
+                                                  entries[blocks.indexOf(x)]);
                                             }
                                             blocks.remove(b);
                                           });
@@ -570,8 +671,9 @@ class _BlockEditorState extends State<BlockEditor> {
               decoration: InputDecoration(labelText: label),
               keyboardType: TextInputType.number,
               validator: (v) =>
-                  (int.tryParse(v ?? '') ?? -1) < (positive ? 1 : 0)
-                      ? 'Enter minutes'
+                  (int.tryParse(v ?? '') ?? -1) < (positive ? 1 : 0) ||
+                          (int.tryParse(v ?? '') ?? 0) > 1440
+                      ? 'Up to 1440 min'
                       : null,
               onChanged: (v) => change(int.tryParse(v) ?? 0)));
   Widget order<T>(List<T> list, T value) {
@@ -738,7 +840,8 @@ class _BlockEditorState extends State<BlockEditor> {
 class BlockGuidance extends StatefulWidget {
   const BlockGuidance(
       this.store, this.plan, this.block, this.options, this.session,
-      {super.key});
+      {super.key, this.startBreak});
+  final Future<void> Function()? startBreak;
   final SQLitePilotStore store;
   final DayPlan plan;
   final DayBlock block;
@@ -750,53 +853,12 @@ class BlockGuidance extends StatefulWidget {
 
 class _BlockGuidanceState extends State<BlockGuidance> {
   bool busy = false;
-  Future<void> act(PlanItem item, String command) async {
+
+  Future<void> run(Future<void> Function() action) async {
+    if (busy) return;
     setState(() => busy = true);
-    final draft = DayPlan.fromRow(widget.plan.toRow());
-    final block = draft.blocks.firstWhere((b) => b.id == widget.block.id);
-    final updated =
-        block.items.elementAt(widget.block.items.toList().indexOf(item));
     try {
-      final options = widget.options, store = widget.store;
-      if (command == 'choose' || command == 'start' && item.selected == null) {
-        final choices = options.eligible(item);
-        if (choices.isEmpty) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content:
-                  Text('No available options. Edit this block in Calendar.')));
-          return;
-        }
-        final id = await showNamedOption(context,
-            title: options.labels[item.ref] ?? 'Choose',
-            options: [for (final o in choices) (o.id, o.title)]);
-        if (id == null || !mounted) return;
-        updated.choice = id;
-      }
-      if (command == 'start') {
-        final o = options.objects[updated.selected]!;
-        final times = await shortcuts(store, store.tracking);
-        final current = await store.tracking.currentActivities();
-        if (!mounted) return;
-        final choice =
-            await chooseEndings(context, store.tracking, current, times: times);
-        if (choice == null) return;
-        await store.tracking.startActivities([
-          CurrentActivity(
-              id: newId(),
-              title: o.title,
-              startedAt: choice.at,
-              taskId: o.subject.taskId,
-              definitionId: o.subject.definitionId,
-              context: widget.session?.mode ?? 'active')
-        ],
-            endIds: choice.ids,
-            saveProgress: (db) => store.persistDay(db, draft));
-      } else {
-        if (command != 'choose') updated.status = command;
-        await store.saveDay(draft);
-      }
-      item.status = updated.status;
-      item.choice = updated.choice;
+      await action();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -807,86 +869,172 @@ class _BlockGuidanceState extends State<BlockGuidance> {
     }
   }
 
+  Future<void> act(PlanItem item, String command) => run(() async {
+        final prior = DayPlan.fromRow(widget.plan.toRow());
+        final draft = DayPlan.fromRow(prior.toRow());
+        final block = draft.blocks.firstWhere((b) => b.id == widget.block.id);
+        final updated =
+            block.items.elementAt(widget.block.items.toList().indexOf(item));
+        final options = widget.options, store = widget.store;
+        if (command == 'choose' ||
+            command == 'start' && !options.usable(item)) {
+          final choices = options.eligible(item);
+          if (choices.isEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text(
+                    'No available options. Edit this block in Calendar.')));
+            return;
+          }
+          final id = await showNamedOption(context,
+              title: options.labels[item.ref] ?? 'Choose',
+              options: [for (final o in choices) (o.id, o.title)]);
+          if (id == null || !mounted) return;
+          updated.choice = id;
+        }
+        if (command == 'start') {
+          final o = options.objects[updated.selected]!;
+          final times = await shortcuts(store, store.tracking);
+          final current = await store.tracking.currentActivities();
+          if (!mounted) return;
+          final choice = await chooseEndings(context, store.tracking, current,
+              times: times);
+          if (choice == null || !mounted) return;
+          await store.tracking.startActivities([
+            CurrentActivity(
+                id: newId(),
+                title: o.title,
+                startedAt: choice.at,
+                taskId: o.subject.taskId,
+                definitionId: o.subject.definitionId,
+                context: widget.session?.mode ?? 'active')
+          ],
+              endIds: choice.ids,
+              saveProgress: (db) =>
+                  store.persistDay(db, draft, expected: prior));
+        } else {
+          if (command != 'choose') updated.status = command;
+          if (command == 'pending') updated.choice = null;
+          await store.saveDay(draft, expected: prior);
+        }
+        item.status = updated.status;
+        item.choice = updated.choice;
+      });
+
   @override
   Widget build(BuildContext context) {
     final b = widget.block;
     final entry = widget.plan.schedule()[widget.plan.blocks.indexOf(b)];
     final eligible = b.available.toSet();
-    final remaining =
-        (entry.latestEnd ?? entry.end).difference(DateTime.now()).inMinutes;
+    // Flexibility extends the start window, not the block's time budget.
+    final remaining = (entry.latestEnd ?? entry.end)
+        .difference(DateTime.now())
+        .inMinutes
+        .clamp(0, b.minutes);
     final demand = b.items
         .where((i) => i.pending && i.required)
         .fold<int>(0, (total, i) => total + i.minutes);
     final session = widget.session;
     final onBreak = session?.mode == 'break';
-    final plannedBreak = b.type.toLowerCase() == 'break';
+    final plannedBreak = b.type.trim().toLowerCase() == 'break';
+    final eligibleChoices = {
+      for (final i in eligible)
+        if (!i.ref.startsWith('object:'))
+          i: widget.options.eligible(i).isNotEmpty
+    };
     return Card(
         child: Padding(
             padding: const EdgeInsets.all(12),
             child:
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              if (onBreak != plannedBreak)
-                Text(onBreak
-                    ? 'On break · ${b.name} is scheduled'
-                    : 'Scheduled break · ${b.name}'),
+              if (plannedBreak && !onBreak)
+                Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    children: [
+                      Text('Scheduled break \u00b7 ${b.name}'),
+                      if (widget.startBreak != null)
+                        TextButton.icon(
+                            onPressed:
+                                busy ? null : () => run(widget.startBreak!),
+                            icon: const Icon(Icons.free_breakfast_outlined),
+                            label: const Text('Start break'))
+                    ])
+              else if (onBreak)
+                Text(plannedBreak
+                    ? 'On break \u00b7 ${b.name}'
+                    : 'On break \u00b7 ${b.name} is scheduled'),
               if (demand > remaining)
                 Text(
                     'Required items need ${demand - remaining} more min than remain.'),
               Text('${b.name} · $remaining min left',
                   style: Theme.of(context).textTheme.titleMedium),
-              for (final item in b.items)
-                ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(widget.options.name(item)),
-                    subtitle: Text([
-                      item.required ? 'Required' : 'Optional',
-                      if (!item.pending)
-                        item.status
-                      else if (!eligible.contains(item))
-                        'Waiting'
-                      else if (item.selected == null)
-                        'Choose next'
-                      else
-                        'Ready',
-                      if (item.selected != null)
-                        widget.options.objects[item.selected]?.work ??
-                            'Unavailable'
-                    ].join(' · ')),
-                    trailing: Wrap(children: [
-                      if (eligible.contains(item) &&
-                          (item.selected == null ||
-                              widget.options.objects[item.selected] != null))
-                        IconButton(
-                            tooltip: 'Start activity',
-                            onPressed: busy ? null : () => act(item, 'start'),
-                            icon: const Icon(Icons.play_arrow)),
-                      PopupMenuButton<String>(
-                          enabled: !busy,
-                          onSelected: (v) => act(item, v),
-                          itemBuilder: (_) => [
-                                if (!item.pending)
-                                  const PopupMenuItem(
-                                      value: 'pending', child: Text('Reset')),
-                                if (item.pending && !eligible.contains(item))
-                                  const PopupMenuItem(
-                                      enabled: false,
-                                      value: 'waiting',
-                                      child: Text(
-                                          'Finish earlier required items')),
-                                if (eligible.contains(item)) ...[
-                                  if (!item.ref.startsWith('object:'))
+              for (final group in b.groups) ...[
+                if (group.items.length > 1 || b.groups.length > 1)
+                  Text(group.ordered ? 'In order' : 'Any order',
+                      style: Theme.of(context).textTheme.labelLarge),
+                for (final item in group.items)
+                  ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(widget.options.name(item)),
+                      subtitle: Text([
+                        item.required ? 'Required' : 'Optional',
+                        if (!item.pending)
+                          item.status
+                        else if (!eligible.contains(item))
+                          'Waiting'
+                        else if (item.selected == null)
+                          eligibleChoices[item] != true
+                              ? 'No options. Edit in Calendar'
+                              : 'Choose next'
+                        else if (!widget.options.usable(item))
+                          'Unavailable. Edit in Calendar'
+                        else
+                          'Ready',
+                        if (item.selected != null &&
+                            widget.options.usable(item))
+                          widget.options.objects[item.selected]!.work
+                      ].join(' · ')),
+                      trailing: Wrap(children: [
+                        if (eligible.contains(item) &&
+                            (widget.options.usable(item) ||
+                                (!item.ref.startsWith('object:') &&
+                                    eligibleChoices[item] == true)))
+                          IconButton(
+                              tooltip: 'Start activity',
+                              onPressed: busy ? null : () => act(item, 'start'),
+                              icon: const Icon(Icons.play_arrow)),
+                        PopupMenuButton<String>(
+                            enabled: !busy,
+                            onSelected: (v) => act(item, v),
+                            itemBuilder: (_) => [
+                                  if (!item.pending)
                                     const PopupMenuItem(
-                                        value: 'choose',
-                                        child: Text('Choose item')),
-                                  if (item.selected != null)
+                                        value: 'pending', child: Text('Reset'))
+                                  else if (item.choice != null)
                                     const PopupMenuItem(
-                                        value: 'done',
-                                        child: Text('Mark complete')),
-                                  const PopupMenuItem(
-                                      value: 'skipped', child: Text('Skip'))
-                                ]
-                              ])
-                    ]))
+                                        value: 'pending',
+                                        child: Text('Clear choice')),
+                                  if (item.pending && !eligible.contains(item))
+                                    const PopupMenuItem(
+                                        enabled: false,
+                                        value: 'waiting',
+                                        child: Text(
+                                            'Finish earlier required items')),
+                                  if (eligible.contains(item)) ...[
+                                    if (!item.ref.startsWith('object:'))
+                                      const PopupMenuItem(
+                                          value: 'choose',
+                                          child: Text('Choose item')),
+                                    if (widget.options.usable(item))
+                                      const PopupMenuItem(
+                                          value: 'done',
+                                          child: Text('Mark complete')),
+                                    const PopupMenuItem(
+                                        value: 'skipped', child: Text('Skip'))
+                                  ]
+                                ])
+                      ]))
+              ]
             ])));
   }
 }
