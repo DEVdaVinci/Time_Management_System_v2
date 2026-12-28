@@ -99,6 +99,8 @@ void main() {
           DateTime.now().difference(at).inMinutes.clamp(0, 30);
       expect(find.text('0h ${loggedMinutes}m'), findsOneWidget);
       expect(find.textContaining('Morning'), findsWidgets);
+      await tester.ensureVisible(find.textContaining('Morning').last);
+      await tester.pumpAndSettle();
       expect(find.textContaining('included by you'), findsWidgets);
       expect(find.textContaining('Excluded from Work'), findsWidgets);
       await _tap(
@@ -205,7 +207,8 @@ void main() {
           await voice.submit('start a break 15 minutes'), contains('canceled'));
       expect(asked, 15);
       expect(voice.pending, isFalse);
-      final day = DateTime.now();
+      final at=DateTime.now();
+      final day=DateTime(at.year,at.month,at.day);
       await db.saveDay(DayPlan('agenda', 'Calendar', day, [
         DayBlock(id: 'b', name: 'Read the plan', minute: 0, minutes: 1440)
       ]));

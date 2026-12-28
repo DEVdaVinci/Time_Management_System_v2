@@ -26,8 +26,9 @@ extension DailyStore on SQLitePilotStore {
     for (final row in records) {
       final payload =
           (jsonDecode(row['payload'] as String) as Map).cast<String, Object?>();
-      if (!scheduledOnly || payload['date'] != null)
+      if (!scheduledOnly || payload['date'] != null) {
         plans.add(DayPlan.fromRow(payload));
+      }
     }
     return plans;
   }

@@ -104,7 +104,7 @@ class _PilotHomeState extends State<PilotHome> {
     if (index == null) return '';
     final planned = _planned[block.taskId];
     if (planned == null) return '${index.explain(block.taskId)}\n';
-    final choices = planned.items.map((item) => item.selected).toSet();
+    final choices = planned.items.where((item)=>item.status!='skipped').map((item) => item.selected).toSet();
     if (choices.isEmpty || choices.contains(null)) {
       return 'Work depends on your choices\n';
     }
@@ -940,6 +940,7 @@ class _PilotHomeState extends State<PilotHome> {
 
   Future<void> _startBreak() async {
     final session = _currentSession;
+    if(session?.mode=='break')return;
     final duration = await showDialog<int>(
         context: context,
         builder: (context) =>
@@ -1000,8 +1001,7 @@ class _PilotHomeState extends State<PilotHome> {
         taskId: breakTaskId,
         startedAt: now,
         mode: 'break',
-        resumeTaskId:
-            session?.mode == 'break' ? session?.resumeTaskId : session?.taskId,
+        resumeTaskId:session?.taskId,
         plannedEnd: now.add(Duration(minutes: duration)));
     await _perform(() async {
       if (source is SQLitePilotStore) {
