@@ -1,0 +1,163 @@
+# Android 13 preview smoke. Use a disposable, stock English Pixel 3a profile only.
+# Start with: emulator -avd Pixel_3a_API_33_x86_64 -port 5580 -read-only -no-snapshot -no-window -no-audio -no-boot-anim
+# Run: ./scripts/day-preview-smoke.ps1 -Apk ./build/app/outputs/flutter-apk/app-debug.apk
+# Close the temporary profile with adb -s emulator-5580 emu kill after testing.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$Apk,
+    [string]$Sdk = (Join-Path $env:USERPROFILE 'AppData/Local/Android/Sdk'),
+    [string]$Avd = 'Pixel_3a_API_33_x86_64'
+)
+$ErrorActionPreference = 'Stop'
+$adb = Join-Path $Sdk 'platform-tools/adb.exe'
+$package = 'com.devdavinci.time_management_system.preview'
+$serial = 'emulator-5580'
+$watch = [Diagnostics.Stopwatch]::StartNew()
+$sample = "Demo$([guid]::NewGuid().ToString('N').Substring(0,6))"
+$block = "Plan$sample"
+
+function Invoke-PreviewAdb {
+    $answer = & $adb -s $serial @args
+    if ($LASTEXITCODE) { throw "ADB operation failed on $serial ($($args[0]))" }
+    $answer
+}
+function Show-Check([string]$message) {
+    Write-Output "PASS $([int]$watch.Elapsed.TotalSeconds)s  $message"
+}
+function Read-View {
+    $dump = (Invoke-PreviewAdb exec-out uiautomator dump /dev/tty) -join ''
+    $start = $dump.IndexOf('<hierarchy')
+    $end = $dump.LastIndexOf('</hierarchy>')
+    if ($start -lt 0 -or $end -lt $start) { return }
+    $xml = [xml]$dump.Substring($start, $end-$start+12)
+    foreach ($node in $xml.SelectNodes('//node')) {
+        $label = $node.GetAttribute('content-desc') + $node.GetAttribute('text')
+        if (!$label -or $node.GetAttribute('package') -ne $package) { continue }
+        if ($node.GetAttribute('bounds') -match '^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$') {
+            [PSCustomObject]@{
+                Text = $label
+                X = [int](([int]$Matches[1] + [int]$Matches[3]) / 2)
+                Y = [int](([int]$Matches[2] + [int]$Matches[4]) / 2)
+                Editable = $node.GetAttribute('class') -eq 'android.widget.EditText'
+            }
+        }
+    }
+}
+function Find-Label([string]$pattern) {
+    for ($try = 0; $try -lt 4; $try++) {
+        $script:view = @(Read-View)
+        $node = $script:view | Where-Object { ($_.Text -replace '\r?\n',' | ') -match $pattern } | Select-Object -Last 1
+        if ($node) { return $node }
+        Start-Sleep -Milliseconds 500
+    }
+    # Restrict debug hints to labels from this synthetic preview.
+    $labels = ($script:view.Text | Select-Object -Last 12) -join ', '
+    throw "Could not find $pattern in the preview. Visible labels: $labels"
+}
+function Tap-Label([string]$pattern) {
+    $node = Find-Label $pattern
+    Invoke-PreviewAdb shell input tap $node.X $node.Y
+    Start-Sleep -Milliseconds 600
+}
+function Write-Example([string]$name) {
+    Invoke-PreviewAdb shell input text $name
+    Start-Sleep -Milliseconds 500
+    if (Invoke-PreviewAdb shell dumpsys input_method | Select-String 'mInputShown=true') {
+        Invoke-PreviewAdb shell input keyevent 4
+    }
+    Start-Sleep -Milliseconds 600
+}
+function Read-Time {
+    $pair = @($script:view | Where-Object { $_.Editable -and $_.Text -match '^\d{1,2}$' } | Select-Object -First 2)
+    if ($pair.Count -ne 2) { throw 'Expected editable hour and minute fields.' }
+    [int]$pair[0].Text * 60 + [int]$pair[1].Text
+}
+function Preview-Log {
+    Tap-Label '^Log( \||$)'
+    Tap-Label '^Quick capture$'
+    $null = Find-Label '^Quick capture$'
+    Write-Example $sample
+    Tap-Label '^Start$'
+    Tap-Label "^$sample( \||$)"
+    $null = Find-Label '^Finish activity$'
+    $at = Read-Time
+    Tap-Label '^Decrease start minute$'
+    Tap-Label '^Save$'
+    Tap-Label "^$sample( \||$)"
+    $null = Find-Label '^Finish activity$'
+    $earlier = Read-Time
+    if (($at - $earlier + 720) % 720 -ne 1) { throw 'Start correction did not persist.' }
+    Show-Check 'Changed the start by one minute, saved, reopened, and confirmed it was still running.'
+    Tap-Label '^Cancel$'
+    Tap-Label "^End $sample$"
+    $null = Find-Label 'Nothing is running'
+    Tap-Label "^$sample( \||$)"
+    $null = Find-Label '^End$'
+    if ((Read-Time) -ne $earlier) { throw 'Finalization lost the corrected start.' }
+    Tap-Label '^Cancel$'
+    Show-Check 'Reopened the completed timeline item and verified its corrected start and end controls.'
+}
+function Swipe-Up {
+    Invoke-PreviewAdb shell input swipe 560 1640 560 877 550
+    Start-Sleep -Milliseconds 750
+}
+function Preview-Day {
+    Tap-Label '^Calendar( \||$)'
+    Tap-Label '^Build day$'
+    Tap-Label '^Add block$'
+    Tap-Label '^Block name$'
+    Write-Example $block
+    # The default 09:00 block should cover the present time. On an earlier
+    # clock, choose midnight through the Material clock picker instead.
+    if ([int](Invoke-PreviewAdb shell date +%H) -lt 9) {
+        Tap-Label 'Earliest start'
+        Tap-Label '^12( hours?)?$'
+        Tap-Label '^OK$'
+    }
+    Tap-Label 'Duration \(min\)'
+    Invoke-PreviewAdb shell input keyevent 123 67 67
+    Write-Example '900'
+    Tap-Label '^Add group$'
+    Swipe-Up
+    Tap-Label '^Add items$'
+    Tap-Label "^$sample( \||$)"
+    Tap-Label '^Add \(1\)$'
+    Tap-Label '^Done$'
+    Tap-Label '^Preview day$'
+    $null = Find-Label "$block.*900 min"
+    Tap-Label '^Apply day$'
+    Tap-Label '^Today \| Tab 1'
+    $null = Find-Label "$block.*min left"
+    if (!($script:view | Where-Object { $_.Text -match "^$sample.*Ready" })) { Swipe-Up }
+    $null = Find-Label "^$sample.*Ready"
+    Show-Check 'Applied a named block and saw the same object ready in Today.'
+    Tap-Label '^Start activity$'
+    Tap-Label '^Start$'
+    Tap-Label '^Log( \||$)'
+    $null = Find-Label "^End $sample$"
+    Show-Check 'Started the scheduled object from Today and verified its running log.'
+}
+
+# Reject arbitrary hardware, snapshots, occupied profiles and production APKs.
+$Apk = (Get-Item -LiteralPath $Apk -ErrorAction Stop).FullName
+$aapt = Get-ChildItem -LiteralPath (Join-Path $Sdk 'build-tools') -Directory |
+    Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'aapt.exe' } |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (!$aapt) { throw 'Install Android build-tools to validate the preview APK.' }
+$header = & $aapt dump badging $Apk | Select-String '^package: name='
+if ($LASTEXITCODE -ne 0 -or $header.Line -notmatch "^package: name='$([regex]::Escape($package))' ") {
+    throw "Use the debug preview APK for $package."
+}
+$machine = Get-CimInstance Win32_Process -Filter "Name like 'qemu-system%'" | Where-Object {
+    $_.CommandLine -match '(^|\s)-port\s+5580(\s|$)' -and $_.CommandLine -match '(^|\s)-read-only(\s|$)'
+}
+if (@($machine).Count -ne 1 -or @(Invoke-PreviewAdb emu avd name)[0].Trim() -ne $Avd) {
+    throw 'Start an isolated read-only emulator at port 5580.'
+}
+if ((Invoke-PreviewAdb shell getprop sys.boot_completed).Trim() -ne '1') { throw 'Wait for the test profile to boot.' }
+if (Invoke-PreviewAdb shell pm list packages $package) { throw 'Use a fresh read-only AVD without a preview installation.' }
+
+Invoke-PreviewAdb install $Apk
+$null = Invoke-PreviewAdb shell am start -W -n "$package/com.devdavinci.time_management_system.MainActivity"
+Preview-Log
+Preview-Day
