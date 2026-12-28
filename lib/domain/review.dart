@@ -211,20 +211,29 @@ List<ReviewSegment> assessLog(PilotLog log,
     final current = relevant
         .where((b) => _overlap(start, end, b.start, b.latestEnd ?? b.end))
         .toList();
+    bool permitted(PilotBlock b) =>
+        b.permits(task) ||
+        (b.id.startsWith('plan:') &&
+            log.definitionId != null &&
+            b.allowedTaskIds.contains(log.definitionId));
     final exactMatches = current
         .where((b) =>
-            b.permits(task) &&
+            permitted(b) &&
             !start.isBefore(b.latestStart ?? b.start) &&
             !end.isAfter(b.end))
         .toList();
     final uncertain = current.any(
         (b) => !_exact(b.start, b.latestStart) || !_exact(b.end, b.latestEnd));
-    final possibleMatch = current.any((b) => b.permits(task));
+    final possibleMatch = current.any(permitted);
     final explicitAllowance = exactMatches.any((b) => b.hasExplicitAllowance);
     Adherence adherence;
     String reason;
     final breakMode = log.context == 'break';
-    if (breakMode && task != null) {
+    if (exactMatches.any((b) => b.id.startsWith('plan:'))) {
+      adherence = Adherence.aligned;
+      reason =
+          'Matches ${exactMatches.firstWhere((b) => b.id.startsWith('plan:')).contextLabel}.';
+    } else if (breakMode && task != null) {
       final hasRules = settings.breakTaskIds.isNotEmpty ||
           settings.breakCategories.isNotEmpty;
       final allowed = settings.breakTaskIds.contains(task.id) ||

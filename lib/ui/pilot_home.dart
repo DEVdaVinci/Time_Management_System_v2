@@ -12,6 +12,10 @@ import '../data/planning_store.dart';
 import '../domain/planning.dart';
 import '../domain/tracking.dart';
 import 'activity_log_editor.dart';
+import 'shared_object.dart';
+import '../data/sqlite_pilot_store.dart';
+import '../domain/day_plan.dart';
+import 'day_builder.dart';
 import 'tracking_log_page.dart';
 import 'object_selector.dart';
 import 'organization_home.dart';
@@ -86,11 +90,44 @@ class _PilotHomeState extends State<PilotHome> {
   List<PilotTask> _tasks = [];
   List<PilotCapture> _captures = [];
   List<PilotBlock> _blocks = [];
+
+  PlanChoices? _options;
+  WorkIndex? _work;
+  Map<String, DayBlock> _planned = {};
+  Map<String, DayPlan> _owners = {};
+  Future<void> _buildDay(DateTime date,
+      {bool copy = false, bool template = false}) async {
+    final source = _store;
+    if (source is! SQLitePilotStore) return;
+    final plans = await source.dayPlans();
+    final options = await PlanChoices.load(source);
+    if (!mounted) return;
+    await Navigator.push(
+        context,
+        MaterialPageRoute(
+            builder: (_) => DayBuilder(source, _day(date), options,
+                copy: copy,
+                template: template,
+                source: plans
+                    .where((p) => DateUtils.isSameDay(p.date, date))
+                    .firstOrNull)));
+    if (mounted) await _refresh();
+  }
+
+  void _openBlock(PilotBlock block) {
+    if (_owners.containsKey(block.taskId)) {
+      _buildDay(_owners[block.taskId]!.date!);
+      return;
+    }
+    _editBlock(block: block);
+  }
+
   List<PilotLog> _logs = [];
   List<PilotSession> _sessions = [];
   List<PilotCheckIn> _checkIns = [];
   List<PilotReminder> _reminders = [];
   StreamSubscription<void>? _subscription;
+  StreamSubscription<void>? _plansSubscription;
   Timer? _clock;
   OrganizationSnapshot? _organization;
   final Set<String> _reminded = {};
@@ -104,8 +141,13 @@ class _PilotHomeState extends State<PilotHome> {
   void initState() {
     super.initState();
     _subscription = _store.changes.listen((_) => _refresh());
+    _plansSubscription = widget.planning?.changes.listen((_) => _refresh());
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _index == 0 && _currentSession != null) setState(() {});
+      if (mounted &&
+          _index == 0 &&
+          (_currentSession != null || DateTime.now().second == 0)) {
+        setState(() {});
+      }
       if (mounted && DateTime.now().second % 15 == 0) {
         unawaited(_checkPending());
       }
@@ -115,6 +157,7 @@ class _PilotHomeState extends State<PilotHome> {
 
   @override
   void dispose() {
+    _plansSubscription?.cancel();
     _subscription?.cancel();
     _clock?.cancel();
     _searchController.dispose();
@@ -128,16 +171,42 @@ class _PilotHomeState extends State<PilotHome> {
       final tasks = await _store.tasks();
       final captures = await _store.captures();
       final blocks = await _store.blocks();
+      final source = _store;
+      final plans = source is SQLitePilotStore &&
+              blocks.any((b) => b.id.startsWith('plan:'))
+          ? (await source.dayPlans()).where((p) => p.date != null).toList()
+          : <DayPlan>[];
+      final options = source is SQLitePilotStore && plans.isNotEmpty
+          ? await PlanChoices.load(source)
+          : null;
+
       final sessions = await _store.sessions();
       final reminders = await _store.reminders();
       final organization = await widget.organization?.snapshot();
       final currentActivities =
           await widget.tracking?.currentActivities() ?? <CurrentActivity>[];
+      final work = source is SQLitePilotStore &&
+              (tasks.isNotEmpty ||
+                  currentActivities.isNotEmpty ||
+                  plans.isNotEmpty)
+          ? await source.workIndex()
+          : null;
       if (!mounted || request != _refreshGeneration) return;
       setState(() {
         _tasks = tasks;
         _captures = captures;
         _blocks = blocks;
+
+        _options = options;
+        _work = work;
+        _planned = {
+          for (final p in plans)
+            for (final b in p.blocks) 'plan:${b.id}': b
+        };
+        _owners = {
+          for (final p in plans)
+            for (final b in p.blocks) 'plan:${b.id}': p
+        };
         _sessions = sessions;
         _reminders = reminders;
         _organization = organization;
@@ -266,7 +335,9 @@ class _PilotHomeState extends State<PilotHome> {
                     : OrganizationKind.activity,
                 definition.id),
             title: definition.title,
-            subtitle: definition.description,
+            subtitle: definition.kind == WorkKind.undefined
+                ? 'Undefined'
+                : definition.description,
             lastUsedAt: lastUsed[definition.id],
             useCount: counts[definition.id] ?? 0),
     ];
@@ -283,6 +354,23 @@ class _PilotHomeState extends State<PilotHome> {
         organization: organization,
         multiple: multiple,
         title: 'Choose activity',
+        onQuickCreate: _store is! SQLitePilotStore
+            ? null
+            : (text) async {
+                final object = await editShared(
+                    selectorContext, _store as SQLitePilotStore, null,
+                    initial: text);
+                if (object == null) return null;
+                return SelectableObject(
+                    ref: ObjectRef(
+                        object.kind == 'task'
+                            ? OrganizationKind.task
+                            : object.kind == 'action'
+                                ? OrganizationKind.action
+                                : OrganizationKind.activity,
+                        object.id),
+                    title: object.title);
+              },
         allowedKinds: const {
           OrganizationKind.task,
           OrganizationKind.activity,
@@ -381,7 +469,16 @@ class _PilotHomeState extends State<PilotHome> {
     return null;
   }
 
-  String _title(String? id) => _task(id)?.title ?? 'Unspecified activity';
+  Future<void> _sharedEditor(String id) async {
+    final source = _store;
+    if (source is! SQLitePilotStore) return;
+    final object = (await sharedObjects(source))[id];
+    if (!mounted || object == null) return;
+    await editShared(context, source, object);
+  }
+
+  String _title(String? id) =>
+      _planned[id]?.name ?? _task(id)?.title ?? 'Unspecified activity';
   List<PilotTask> get _availableTasks => _tasks
       .where((task) => !task.archived && !task.effectiveCompleted)
       .toList();
@@ -545,7 +642,21 @@ class _PilotHomeState extends State<PilotHome> {
       ..sort((a, b) => a.start.compareTo(b.start));
     final scheme = Theme.of(context).colorScheme;
     return _page('today', [
-      Text(_date(now), style: Theme.of(context).textTheme.titleMedium),
+      Row(children: [
+        Expanded(
+            child: Text(_date(now),
+                style: Theme.of(context).textTheme.titleMedium)),
+        if (_store is SQLitePilotStore)
+          TextButton.icon(
+              onPressed: () => _buildDay(now),
+              icon: const Icon(Icons.dashboard_customize_outlined),
+              label: const Text('Build day')),
+      ]),
+      if (_work != null) ...[
+        if (session?.taskId != null) Text(_work!.explain(session!.taskId)),
+        for (final a in _currentActivities)
+          Text('${a.title} · ${_work!.explain(a.taskId ?? a.definitionId)}'),
+      ],
       const SizedBox(height: 12),
       Card(
         color: scheme.primaryContainer,
@@ -660,7 +771,19 @@ class _PilotHomeState extends State<PilotHome> {
       ]),
       _heading('Scheduled now'),
       if (current.isEmpty) _empty('Nothing scheduled at this time.'),
-      ...current.map(_blockTile),
+      if (_blocks
+              .where((b) => b.start.isAfter(now) && b.latestStart == null)
+              .firstOrNull
+          case final next?)
+        Text(
+            'Next fixed commitment · ${TimeOfDay.fromDateTime(next.start).format(context)} · ${_title(next.taskId)}'),
+      for (final b in current)
+        if (_planned.containsKey(b.taskId) && _options != null)
+          BlockGuidance(_store as SQLitePilotStore, _owners[b.taskId]!,
+              _planned[b.taskId]!, _options!, session,
+              key: ValueKey(b.id))
+        else
+          _blockTile(b),
       _heading('Up next'),
       if (upcoming.isEmpty)
         _empty('Your schedule is open for the rest of today.'),
@@ -772,15 +895,25 @@ class _PilotHomeState extends State<PilotHome> {
       }
       return;
     }
+    final active =
+        await widget.tracking?.currentActivities() ?? _currentActivities;
+    if (!mounted) return;
+    final selected = await chooseEndings(context, widget.tracking, active,
+        title: 'Start break', showTime: false);
+    if (selected == null || !mounted) return;
     final now = DateTime.now();
-    await _perform(() => _store.startSession(PilotSession(
+    final source = _store;
+    final next = PilotSession(
         id: newId(),
         taskId: breakTaskId,
         startedAt: now,
         mode: 'break',
         resumeTaskId:
             session?.mode == 'break' ? session?.resumeTaskId : session?.taskId,
-        plannedEnd: now.add(Duration(minutes: duration)))));
+        plannedEnd: now.add(Duration(minutes: duration)));
+    await _perform(() => source is SQLitePilotStore
+        ? source.startSession(next, endIds: selected.ids)
+        : source.startSession(next));
     unawaited(_checkPending(transition: true));
   }
 
@@ -1023,6 +1156,7 @@ class _PilotHomeState extends State<PilotHome> {
           onTap: () => _editTask(task: task),
           trailing: PopupMenuButton<String>(
             onSelected: (option) {
+              if (option == 'shared') _sharedEditor(task.id);
               if (option == 'schedule') _editBlock(taskId: task.id);
               if (option == 'log') _editLog(taskId: task.id);
               if (option == 'archive') {
@@ -1032,6 +1166,8 @@ class _PilotHomeState extends State<PilotHome> {
               if (option == 'steps') _showSteps(task);
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(
+                  value: 'shared', child: Text('Shared definition & Work')),
               PopupMenuItem(value: 'schedule', child: Text('Schedule')),
               PopupMenuItem(value: 'log', child: Text('Log time')),
               PopupMenuItem(value: 'steps', child: Text('Actions')),
@@ -1277,6 +1413,19 @@ class _PilotHomeState extends State<PilotHome> {
             ? DateTime(date.year, date.month + 1, 0).day
             : 1;
     return _page('calendar', [
+      if (_store is SQLitePilotStore)
+        Wrap(spacing: 8, children: [
+          FilledButton.icon(
+              icon: const Icon(Icons.dashboard_customize_outlined),
+              label: const Text('Build day'),
+              onPressed: () => _buildDay(_calendarDate)),
+          TextButton(
+              onPressed: () => _buildDay(_calendarDate, copy: true),
+              child: const Text('Copy day')),
+          TextButton(
+              onPressed: () => _buildDay(_calendarDate, template: true),
+              child: const Text('Apply template'))
+        ]),
       SegmentedButton<int>(
           segments: const [
             ButtonSegment(value: 0, label: Text('Day')),
@@ -1313,7 +1462,7 @@ class _PilotHomeState extends State<PilotHome> {
           blocks: _blocks,
           titleFor: _title,
           completedFor: (id) => _task(id)?.effectiveCompleted ?? false,
-          onOpen: (block) => _editBlock(block: block),
+          onOpen: _openBlock,
           onDay: (day) => setState(() {
             _calendarDate = day;
             _calendarMode = 0;
@@ -1361,8 +1510,8 @@ class _PilotHomeState extends State<PilotHome> {
         leading: const Icon(Icons.schedule),
         title: Text(_title(block.taskId)),
         subtitle: Text(
-            '${block.contextLabel}${block.unrestricted ? ' · Free choice' : ''}\n${block.latestStart == null && block.latestEnd == null ? _range(block.start, block.end) : 'Start ${_range(block.start, block.latestStart ?? block.start)} · End ${_range(block.end, block.latestEnd ?? block.end)}'}'),
-        onTap: () => _editBlock(block: block),
+            '${_work?.explain(block.taskId) ?? ''}${_work == null ? '' : '\n'}${block.contextLabel}${block.unrestricted ? ' · Free choice' : ''}\n${block.latestStart == null && block.latestEnd == null ? _range(block.start, block.end) : 'Start ${_range(block.start, block.latestStart ?? block.start)} · End ${_range(block.end, block.latestEnd ?? block.end)}'}'),
+        onTap: () => _openBlock(block),
       ));
 
   Future<DateTime?> _pickDateTime(DateTime initial, {String? zoneId}) async {
@@ -1707,7 +1856,17 @@ class _PilotHomeState extends State<PilotHome> {
   Future<void> _editLog({String? taskId, PilotLog? log}) async {
     if (widget.tracking != null) {
       final now = DateTime.now();
+      final times = log == null
+          ? await shortcuts(_store, widget.tracking!)
+          : <String, DateTime>{};
+      if (!mounted) return;
       final result = await editActivityLog(context,
+          store: _store,
+          times: times,
+          onSharedChange: _refresh,
+          startInstead: log != null
+              ? null
+              : (item) => confirmStart(context, widget.tracking!, [item]),
           choose: _chooseLogSubjects,
           start: log?.start ?? now.subtract(const Duration(minutes: 15)),
           end: log?.end ?? now,

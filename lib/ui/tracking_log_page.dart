@@ -5,8 +5,11 @@ import 'package:flutter/material.dart';
 import '../data/tracking_store.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/tracking.dart';
+import '../domain/planning.dart';
 import 'activity_log_editor.dart';
 import 'log_time_field.dart';
+import '../data/sqlite_pilot_store.dart';
+import 'shared_object.dart';
 
 class TrackingLogPage extends StatefulWidget {
   const TrackingLogPage(
@@ -28,6 +31,11 @@ class TrackingLogPage extends StatefulWidget {
 class _TrackingLogPageState extends State<TrackingLogPage> {
   TrackingPreferences? _prefs;
   List<CurrentActivity> _current = [];
+  Map<String, SharedObject> _objects = {};
+  String _label(String title, String? id) =>
+      _objects[id]?.display(title) ?? title;
+  String _meta(String? id) =>
+      _objects[id]?.kind == 'undefined' ? ' · Define later' : '';
   List<PilotLog> _logs = [];
   List<PilotCheckIn> _checkIns = [];
   List<SleepEvent> _events = [];
@@ -91,6 +99,10 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
   Future<void> _refresh() async {
     final request = ++_request;
     try {
+      final source = widget.store;
+      final objects = source is SQLitePilotStore
+          ? await sharedObjects(source)
+          : <String, SharedObject>{};
       final prefs = await widget.tracking.preferences();
       final current = await widget.tracking.currentActivities();
       final events = (await widget.tracking.sleepEvents())
@@ -130,6 +142,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
       if (!mounted || request != _request) return;
       setState(() {
         _prefs = prefs;
+        _objects = objects;
         _current = current;
         _events = events;
         _sleepSessions = deriveSleepSessions(events);
@@ -180,8 +193,17 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
     final now = _now;
     DateTime? previous;
     if (recent) previous = await widget.tracking.latestBoundary(now);
+    final times = existing == null
+        ? await shortcuts(widget.store, widget.tracking)
+        : <String, DateTime>{};
     if (!mounted) return;
     final logged = await editActivityLog(context,
+        store: widget.store,
+        times: times,
+        onSharedChange: _refresh,
+        startInstead: existing != null
+            ? null
+            : (item) => confirmStart(context, widget.tracking, [item]),
         choose: widget.choose,
         start: previous != null && previous.isBefore(now)
             ? previous
@@ -197,118 +219,135 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
     if (logged != null) await _perform(() => widget.store.saveLog(logged));
   }
 
-  Future<LogSubject?> _quickCapture() async {
-    String title = '';
-    String notes = '';
-    return showDialog<LogSubject>(
-        context: context,
-        builder: (context) => StatefulBuilder(
-            builder: (context, update) => AlertDialog(
-                    title: const Text('Quick capture'),
-                    content: Column(mainAxisSize: MainAxisSize.min, children: [
-                      TextField(
-                          autofocus: true,
-                          decoration: const InputDecoration(
-                              labelText: 'What are you doing?'),
-                          onChanged: (v) => update(() => title = v.trim())),
-                      TextField(
-                          decoration: const InputDecoration(
-                              labelText: 'Notes (optional)'),
-                          onChanged: (v) => notes = v.trim()),
-                    ]),
-                    actions: [
-                      TextButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: const Text('Cancel')),
-                      FilledButton(
-                          onPressed: title.isEmpty
-                              ? null
-                              : () => Navigator.pop(
-                                  context, LogSubject(title, notes: notes)),
-                          child: const Text('Start'))
-                    ])));
-  }
-
   Future<void> _start({bool quick = false}) async {
-    final at = _now;
+    final times = await shortcuts(widget.store, widget.tracking);
+    final store = widget.store;
+    var at = DateTime.now();
+    if (!mounted) return;
     final List<LogSubject>? subjects;
     if (quick) {
-      final item = await _quickCapture();
-      subjects = item == null ? null : [item];
-    } else {
-      subjects = await widget.choose(context, true);
-    }
-    if (!mounted || subjects == null || subjects.isEmpty) return;
-    final endIds = <String>{
-      if (_prefs?.defaultEndCurrent ?? true) ..._current.map((e) => e.id)
-    };
-    if (_current.isNotEmpty) {
-      final approved = await showDialog<bool>(
+      String title = '', notes = '';
+      SharedObject? link;
+      final item = await showDialog<LogSubject>(
           context: context,
-          builder: (context) => StatefulBuilder(
-              builder: (context, update) => AlertDialog(
-                      title: const Text('Which current activities are ending?'),
+          builder: (ctx) => StatefulBuilder(
+              builder: (ctx, update) => AlertDialog(
+                      title: const Text('Quick capture'),
                       content: SingleChildScrollView(
                           child:
                               Column(mainAxisSize: MainAxisSize.min, children: [
-                        Wrap(spacing: 8, children: [
-                          TextButton(
-                              onPressed: () => update(() =>
-                                  endIds.addAll(_current.map((e) => e.id))),
-                              child: const Text('End all')),
-                          TextButton(
-                              onPressed: () => update(endIds.clear),
-                              child: const Text('Continue all'))
-                        ]),
-                        for (final item in _current)
-                          CheckboxListTile(
-                              value: endIds.contains(item.id),
-                              title: Text(item.title),
-                              onChanged: (value) => update(() {
-                                    if (value == true) {
-                                      endIds.add(item.id);
-                                    } else {
-                                      endIds.remove(item.id);
-                                    }
-                                  }))
+                        TextFormField(
+                            key: ValueKey(link?.id),
+                            initialValue: title,
+                            autofocus: true,
+                            decoration: const InputDecoration(
+                                labelText: 'What are you doing?'),
+                            onChanged: (v) => update(() {
+                                  title = v.trim();
+                                  if (title != link?.title) link = null;
+                                })),
+                        if (title.isNotEmpty && link == null)
+                          for (final o in _objects.values
+                              .where((o) =>
+                                  !o.archived &&
+                                  o.title
+                                      .toLowerCase()
+                                      .contains(title.toLowerCase()))
+                              .take(4))
+                            ListTile(
+                                title: Text(o.title),
+                                subtitle: Text(o.kind),
+                                onTap: () => update(() {
+                                      title = o.title;
+                                      link = o;
+                                    })),
+                        TextField(
+                            decoration: const InputDecoration(
+                                labelText: 'Notes (optional)'),
+                            onChanged: (v) => notes = v.trim()),
+                        LogTimeField(
+                            label: 'Start',
+                            value: at,
+                            onChanged: (v) => update(() => at = v)),
+                        StartShortcuts(times, (v) => update(() => at = v)),
+                        if (store is SQLitePilotStore && link == null)
+                          const Text(
+                              'New names are saved for reuse. Define the type later.')
                       ])),
                       actions: [
                         TextButton(
-                            onPressed: () => Navigator.pop(context, false),
+                            onPressed: () => Navigator.pop(ctx),
                             child: const Text('Cancel')),
                         FilledButton(
-                            onPressed: () => Navigator.pop(context, true),
+                            onPressed:
+                                title.isEmpty || at.isAfter(DateTime.now())
+                                    ? null
+                                    : () => Navigator.pop(
+                                        ctx,
+                                        LogSubject(title,
+                                            taskId: link?.subject.taskId,
+                                            definitionId:
+                                                link?.subject.definitionId,
+                                            notes: notes)),
                             child: const Text('Start'))
                       ])));
-      if (approved != true || !mounted) return;
+      subjects = item == null ? null : [item];
+    } else {
+      subjects = await widget.choose(context, true);
+      at = DateTime.now();
     }
+    if (!mounted || subjects == null || subjects.isEmpty) return;
+    final open = await widget.tracking.currentActivities();
+    if (!mounted) return;
+    final decision = await chooseEndings(context, widget.tracking, open,
+        times: times,
+        initial: at,
+        showTime: !quick,
+        defaultEnd: _prefs?.defaultEndCurrent);
+    if (decision == null || !mounted) return;
     await _perform(() async {
-      await widget.tracking.startActivities([
-        for (final item in subjects!)
-          CurrentActivity(
-              id: newId(),
-              title: item.title,
-              taskId: item.taskId,
-              definitionId: item.definitionId,
-              startedAt: at,
-              notes: item.notes,
-              context: widget.mode)
-      ], endIds: endIds);
+      final entries = <CurrentActivity>[];
+      WorkDefinition? capture;
+      for (final item in subjects!) {
+        String? definition = item.definitionId;
+        if (quick && item.provisional && store is SQLitePilotStore) {
+          definition = newId();
+          capture = WorkDefinition(
+              id: definition, title: item.title, kind: WorkKind.undefined);
+        }
+        entries.add(CurrentActivity(
+            id: newId(),
+            title: item.title,
+            taskId: item.taskId,
+            definitionId: definition,
+            startedAt: decision.at,
+            notes: item.notes,
+            context: widget.mode));
+      }
+      await widget.tracking
+          .startActivities(entries, endIds: decision.ids, capture: capture);
     });
   }
 
-  Future<void> _linkCurrent(CurrentActivity item) async {
-    final result = await widget.choose(context, false);
-    if (!mounted || result == null || result.isEmpty) return;
-    final subject = result.single;
-    await _perform(() => widget.tracking.saveCurrentActivity(CurrentActivity(
-        id: item.id,
-        title: subject.title,
-        taskId: subject.taskId,
-        definitionId: subject.definitionId,
-        startedAt: item.startedAt,
-        context: item.context,
-        notes: item.notes)));
+  Future<void> _editCurrent(CurrentActivity item) async {
+    final times = await shortcuts(widget.store, widget.tracking);
+    if (!mounted) return;
+    await editActivityLog(context,
+        choose: widget.choose,
+        start: item.startedAt,
+        end: _now,
+        initial: LogSubject(item.title,
+            taskId: item.taskId,
+            definitionId: item.definitionId,
+            notes: item.notes),
+        mode: item.context,
+        title: 'Edit activity',
+        running: item,
+        store: widget.store,
+        tracking: widget.tracking,
+        times: times,
+        onSharedChange: _refresh);
+    if (mounted) await _refresh();
   }
 
   Future<void> _end(Set<String> ids) async {
@@ -386,22 +425,22 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
                   child: Text('Nothing is running.')),
             for (final item in _current)
               Row(children: [
-                Checkbox(
-                    value: _selected.contains(item.id),
-                    onChanged: (v) => setState(() {
-                          if (v == true) {
-                            _selected.add(item.id);
-                          } else {
+                EndMark(
+                    item.title,
+                    _selected.contains(item.id),
+                    () => setState(() {
+                          if (!_selected.add(item.id)) {
                             _selected.remove(item.id);
                           }
                         })),
                 Expanded(
                     child: ListTile(
                         contentPadding: EdgeInsets.zero,
-                        title: Text(item.title),
+                        title: Text(_label(
+                            item.title, item.taskId ?? item.definitionId)),
                         subtitle: Text(
-                            '${_time(item.startedAt)} · ${_duration(_now.difference(item.startedAt))}${item.taskId == null && item.definitionId == null ? ' · Needs a link' : ''}'),
-                        onTap: () => _linkCurrent(item))),
+                            '${_time(item.startedAt)}${_meta(item.taskId ?? item.definitionId)} · ${_duration(_now.difference(item.startedAt))}${item.taskId == null && item.definitionId == null ? ' · Needs a link' : ''}'),
+                        onTap: () => _editCurrent(item))),
                 IconButton(
                     tooltip: 'End ${item.title}',
                     onPressed: () => _end({item.id}),
@@ -510,7 +549,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
     if (current == null) {
       _past(existing: log);
     } else {
-      _linkCurrent(current);
+      _editCurrent(current);
     }
   }
 
@@ -552,7 +591,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
         rows.add(Card(
             child: ListTile(
                 dense: true,
-                title: Text(log.title),
+                title: Text(_label(log.title, log.taskId ?? log.definitionId)),
                 subtitle: Text(
                     '${_duration(log.end.difference(log.start))}${_running(log) ? ' · Current' : ''}${_provisional(log) ? ' · Needs a link' : ''}'),
                 onTap: () => _openTimeline(log))));
@@ -564,7 +603,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
     }
     for (final log in _logs.where(_approximate)) {
       rows.add(ListTile(
-          title: Text(log.title),
+          title: Text(_label(log.title, log.taskId ?? log.definitionId)),
           subtitle: Text(
               'Approximate · ${_time(log.start)} – ${_time(log.latestEnd ?? log.end)}'),
           onTap: () => _past(existing: log)));
@@ -635,7 +674,7 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
                           .toDouble(),
                       child: Tooltip(
                           message:
-                              '${log.title} · ${_duration(log.end.difference(log.start))}',
+                              '${_label(log.title, log.taskId ?? log.definitionId)} · ${_duration(log.end.difference(log.start))}',
                           child: Material(
                               color: scheme.secondaryContainer,
                               borderRadius: BorderRadius.circular(4),
@@ -644,7 +683,11 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
                                   child: ClipRect(
                                       child: Padding(
                                           padding: const EdgeInsets.all(3),
-                                          child: Text(log.title,
+                                          child: Text(
+                                              _label(
+                                                  log.title,
+                                                  log.taskId ??
+                                                      log.definitionId),
                                               style: Theme.of(context)
                                                   .textTheme
                                                   .labelSmall,
@@ -752,7 +795,8 @@ class _TrackingLogPageState extends State<TrackingLogPage> {
                 _proportional(events),
                 for (final log in _logs.where(_approximate))
                   ListTile(
-                      title: Text(log.title),
+                      title: Text(
+                          _label(log.title, log.taskId ?? log.definitionId)),
                       subtitle: const Text('Approximate time'),
                       onTap: () => _past(existing: log)),
               ],

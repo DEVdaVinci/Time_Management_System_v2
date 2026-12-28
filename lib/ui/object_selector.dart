@@ -81,6 +81,7 @@ Future<List<ObjectRef>?> showObjectSelector(
   String title = 'Select objects',
   Set<OrganizationKind>? allowedKinds,
   Future<SelectableObject?> Function(OrganizationKind)? onCreate,
+  Future<SelectableObject?> Function(String)? onQuickCreate,
 }) =>
     showDialog<List<ObjectRef>>(
         context: context,
@@ -91,6 +92,7 @@ Future<List<ObjectRef>?> showObjectSelector(
             multiple: multiple,
             title: title,
             allowedKinds: allowedKinds,
+            onQuickCreate: onQuickCreate,
             onCreate: onCreate));
 
 class _ObjectSelector extends StatefulWidget {
@@ -101,6 +103,7 @@ class _ObjectSelector extends StatefulWidget {
       required this.multiple,
       required this.title,
       this.allowedKinds,
+      this.onQuickCreate,
       this.onCreate});
   final List<SelectableObject> objects;
   final OrganizationSnapshot organization;
@@ -108,6 +111,7 @@ class _ObjectSelector extends StatefulWidget {
   final bool multiple;
   final String title;
   final Set<OrganizationKind>? allowedKinds;
+  final Future<SelectableObject?> Function(String)? onQuickCreate;
   final Future<SelectableObject?> Function(OrganizationKind)? onCreate;
   @override
   State<_ObjectSelector> createState() => _ObjectSelectorState();
@@ -262,6 +266,31 @@ class _ObjectSelectorState extends State<_ObjectSelector> {
                                         'All tags',
                                 overflow: TextOverflow.ellipsis))),
                   ]),
+                  if (widget.onQuickCreate != null)
+                    TextButton(
+                        onPressed: creating
+                            ? null
+                            : () async {
+                                final item =
+                                    await widget.onQuickCreate!(search);
+                                if (!context.mounted ||
+                                    !mounted ||
+                                    item == null) return;
+                                if (!widget.multiple) {
+                                  Navigator.pop(context, [item.ref]);
+                                  return;
+                                }
+                                setState(() {
+                                  objects.add(item);
+                                  selected.add(item.ref);
+                                  search = '';
+                                  _searchController.clear();
+                                  kind = null;
+                                  category = null;
+                                  tag = null;
+                                });
+                              },
+                        child: const Text('Create now, define later')),
                   if (widget.onCreate != null)
                     Align(
                         alignment: Alignment.centerLeft,

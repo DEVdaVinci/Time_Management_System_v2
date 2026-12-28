@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../domain/pilot_store.dart';
 import '../domain/tracking.dart';
+import '../domain/planning.dart';
 
 class TrackingStore {
   TrackingStore.on(this._db, {this.onChanged, this.onLogCommitted});
@@ -85,7 +86,8 @@ class TrackingStore {
 
   bool _sameRow(Row a, Row b) =>
       a.entries.every((entry) => b[entry.key] == entry.value);
-  Future<PilotLog?> _endOne(DatabaseExecutor db, String id, DateTime at) async {
+  Future<PilotLog?> finishForTransition(
+      DatabaseExecutor db, String id, DateTime at) async {
     final rows =
         await db.query('current_activities', where: 'id=?', whereArgs: [id]);
     if (rows.isEmpty) {
@@ -114,7 +116,9 @@ class TrackingStore {
   }
 
   Future<List<PilotLog>> startActivities(List<CurrentActivity> activities,
-      {Set<String> endIds = const {}}) async {
+      {Set<String> endIds = const {},
+      WorkDefinition? capture,
+      Future<void> Function(DatabaseExecutor)? saveProgress}) async {
     if (activities.isEmpty) {
       throw ArgumentError('Choose at least one activity to start.');
     }
@@ -132,8 +136,21 @@ class TrackingStore {
     }
     final ended = <PilotLog>[];
     await _db.transaction((db) async {
+      if (capture != null) {
+        if (capture.kind != WorkKind.undefined ||
+            activities.single.definitionId != capture.id ||
+            capture.title.trim().isEmpty) {
+          throw ArgumentError('Invalid new object.');
+        }
+        await db.insert('work_definitions', {
+          'id': capture.id,
+          'title': capture.title,
+          'payload': jsonEncode(capture.toRow())
+        });
+      }
+      await saveProgress?.call(db);
       for (final id in endIds) {
-        final log = await _endOne(db, id, at);
+        final log = await finishForTransition(db, id, at);
         if (log != null) ended.add(log);
       }
       for (final activity in activities) {
@@ -162,7 +179,7 @@ class TrackingStore {
     final logs = <PilotLog>[];
     await _db.transaction((db) async {
       for (final id in ids) {
-        final log = await _endOne(db, id, at);
+        final log = await finishForTransition(db, id, at);
         if (log != null) logs.add(log);
       }
     });
@@ -189,6 +206,40 @@ class TrackingStore {
     onChanged?.call();
   }
 
+  Future<DateTime?> lastLogEnd(DateTime now) async {
+    final result = await _db.rawQuery(
+        'SELECT MAX(COALESCE(latestEnd,end)) AS at FROM logs WHERE COALESCE(latestEnd,end)<=?',
+        [stamp(now)]);
+    return maybeTime(result.single['at']);
+  }
+
+  Future<void> correctCurrent(CurrentActivity original, CurrentActivity edited,
+      {DateTime? end}) async {
+    validateActivity(edited);
+    if (original.id != edited.id ||
+        original.context != edited.context ||
+        edited.startedAt.isAfter(DateTime.now()) ||
+        (end != null && end.isAfter(DateTime.now()))) {
+      throw ArgumentError('Check the activity identity and time.');
+    }
+    final logs = <PilotLog>[];
+    await _db.transaction((db) async {
+      final current = await db
+          .query('current_activities', where: 'id=?', whereArgs: [original.id]);
+      if (current.isEmpty || !_sameRow(original.toRow(), current.single)) {
+        throw StateError('This activity changed. Reopen it to edit.');
+      }
+      await validateReference(db, edited.taskId, edited.definitionId);
+      await db.update('current_activities', edited.toRow(),
+          where: 'id=?', whereArgs: [original.id]);
+      if (end != null) {
+        final log = await finishForTransition(db, original.id, end);
+        if (log != null) logs.add(log);
+      }
+    });
+    _publish(logs);
+  }
+
   Future<DateTime?> latestBoundary(DateTime beforeOrAt) async {
     final at = stamp(beforeOrAt);
     final rows = await _db.rawQuery('''SELECT MAX(boundary) AS latest FROM (
@@ -211,7 +262,7 @@ class TrackingStore {
       deriveSleepSessions([...events, event]);
       if (event.kind == SleepEventKind.bedtime) {
         for (final activity in await _current(db)) {
-          final log = await _endOne(db, activity.id, event.at);
+          final log = await finishForTransition(db, activity.id, event.at);
           if (log != null) ended.add(log);
         }
         final legacy = await db.query('sessions', where: 'endedAt IS NULL');

@@ -6,10 +6,13 @@ import '../domain/planning.dart';
 
 /// Shares the pilot database. The caller owns opening, upgrades and closing.
 class PlanningStore {
-  PlanningStore.on(this._db);
+  PlanningStore.on(this._db, {this.onRename});
+  final Future<void> Function(DatabaseExecutor, String, String, String)?
+      onRename;
   final Database _db;
   final _updates = StreamController<void>.broadcast();
   Stream<void> get changes => _updates.stream;
+  void notifyChange() => _updates.add(null);
   Future<void> close() => _updates.close();
 
   static Future<void> createSchema(DatabaseExecutor db) async {
@@ -81,6 +84,7 @@ class PlanningStore {
         final others =
             await _list(db, 'work_definitions', WorkDefinition.fromRow);
         WorkGraph([...others.where((x) => x.id != item.id), item]).validate();
+        await onRename?.call(db, 'definitionId', item.id, item.title);
         await _save(db, 'work_definitions', item.toRow());
       });
 

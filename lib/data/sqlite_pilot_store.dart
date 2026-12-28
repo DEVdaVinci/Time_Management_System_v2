@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../domain/pilot_store.dart';
 import '../domain/calendar_time.dart';
+import '../domain/planning.dart';
+import '../domain/day_plan.dart';
+
 import 'planning_store.dart';
 import 'template_store.dart';
 import 'alarm_settings_store.dart';
@@ -13,10 +16,12 @@ import 'appearance_store.dart';
 import 'tracking_store.dart';
 import 'organization_store.dart';
 
+part 'daily_store.dart';
+
 class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   SQLitePilotStore._(this._db);
   final Database _db;
-  late final planning = PlanningStore.on(_db);
+  late final planning = PlanningStore.on(_db, onRename: renameOccurrences);
   late final review = ReviewStore.on(_db);
   late final voicePreferences = VoicePreferencesStore.on(_db);
   late final appearance = AppearanceStore.on(_db);
@@ -45,7 +50,7 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   static Future<SQLitePilotStore> open({String? path}) async {
     final db = await openDatabase(
       path ?? '${await getDatabasesPath()}/pilot.sqlite',
-      version: 8,
+      version: 9,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, _) async {
         for (final statement in _schema) {
@@ -59,6 +64,7 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
         await AppearanceStore.createSchema(db);
         await TrackingStore.createSchema(db);
         await OrganizationStore.createSchema(db);
+        await createDailySchema(db);
       },
       onUpgrade: (db, oldVersion, _) async {
         if (oldVersion < 2) await PlanningStore.createSchema(db);
@@ -87,6 +93,7 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
           await OrganizationStore.createSchema(db);
           await OrganizationStore.migrateLegacyTasks(db);
         }
+        if (oldVersion < 9) await createDailySchema(db);
       },
     );
     return SQLitePilotStore._(db);
@@ -216,8 +223,16 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   Future<List<PilotCapture>> captures() =>
       _list('captures', 'createdAt DESC', PilotCapture.fromRow);
   @override
-  Future<List<PilotBlock>> blocks() =>
-      _list('blocks', 'start, end', PilotBlock.fromRow);
+  Future<List<PilotBlock>> blocks() => _allBlocks();
+
+  Future<List<PilotBlock>> _allBlocks() async {
+    final blocks = await _list('blocks', 'start, end', PilotBlock.fromRow);
+    for (final plan in await dayPlans()) {
+      if (plan.date != null) blocks.addAll(plan.schedule());
+    }
+    return blocks..sort((a, b) => a.start.compareTo(b.start));
+  }
+
   @override
   Future<List<PilotLog>> logs() =>
       _list('logs', 'start DESC', PilotLog.fromRow);
@@ -276,6 +291,8 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
 
   @override
   Future<void> saveTask(PilotTask item) => _write((db) async {
+        await renameOccurrences(db, 'taskId', item.id, item.title);
+
         await _upsert(db, 'tasks', _taskRow(item));
         if (item.category.trim().isNotEmpty || item.tags.isNotEmpty) {
           await OrganizationStore.migrateLegacyTasks(db, taskId: item.id);
@@ -369,7 +386,8 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   }
 
   @override
-  Future<void> startSession(PilotSession item) {
+  Future<void> startSession(PilotSession item,
+      {Set<String> endIds = const {}}) {
     _validateSession(item);
     if (item.endedAt != null) {
       throw ArgumentError('A new session must be open.');
@@ -378,6 +396,9 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
       final existing =
           await db.query('sessions', where: 'id = ?', whereArgs: [item.id]);
       if (existing.isNotEmpty) return;
+      for (final id in endIds) {
+        await tracking.finishForTransition(db, id, item.startedAt);
+      }
       final active = await db.query('sessions', where: 'endedAt IS NULL');
       if (active.isNotEmpty) {
         final previous = PilotSession.fromRow(active.single);
@@ -396,6 +417,10 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
         }
       }
       await db.insert('sessions', item.toRow());
+    }).then((_) {
+      for (final id in endIds) {
+        _logUpdates.add(id);
+      }
     });
   }
 

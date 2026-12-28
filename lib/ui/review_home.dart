@@ -5,6 +5,8 @@ import '../data/planning_store.dart';
 import '../data/review_store.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/planning.dart';
+import 'shared_object.dart';
+import '../data/sqlite_pilot_store.dart';
 import '../domain/review.dart';
 import '../domain/calendar_time.dart';
 
@@ -22,6 +24,7 @@ class ReviewHome extends StatefulWidget {
 }
 
 class _ReviewHomeState extends State<ReviewHome> {
+  Map<String, SharedObject> objects = {};
   List<PilotLog> logs = [];
   List<PilotTask> tasks = [];
   List<PilotBlock> blocks = [];
@@ -64,6 +67,10 @@ class _ReviewHomeState extends State<ReviewHome> {
       final nextBlocks = await widget.pilot.blocks();
       final nextSamples = await widget.store.samples(),
           nextSettings = await widget.store.settings();
+      final pilot = widget.pilot;
+      final shared = pilot is SQLitePilotStore
+          ? await sharedObjects(pilot)
+          : <String, SharedObject>{};
       final nextGoals = await widget.planning.goals();
       if (!mounted || revision != _revision) return;
       setState(() {
@@ -73,6 +80,7 @@ class _ReviewHomeState extends State<ReviewHome> {
         assessments = nextReviews;
         samples = nextSamples;
         settings = nextSettings;
+        objects = shared;
         goals = nextGoals;
         _loading = false;
         _error = null;
@@ -234,8 +242,11 @@ class _ReviewHomeState extends State<ReviewHome> {
                 for (final log in todaysLogs)
                   Card(
                       child: ListTile(
-                          title: Text(log.title),
+                          title: Text(objects[log.taskId ?? log.definitionId]
+                                  ?.display(log.title) ??
+                              log.title),
                           subtitle: Text(
+                              '${objects[log.taskId ?? log.definitionId]?.work ?? "Work unclassified"}\n'
                               '${_clock(log.start)} – ${_clock(log.end)}\n'
                               '${reviews[log.id]?.override?.name ?? reviews[log.id]?.segments.map((s) => s.adherence.name).toSet().join(' / ') ?? 'Pending'}'),
                           trailing: reviews[log.id]?.needsReview == true
@@ -262,8 +273,9 @@ class _ReviewHomeState extends State<ReviewHome> {
         blocks.where((block) => intendedIds.contains(block.id)).toList();
     PilotTask? taskFor(String id) =>
         tasks.where((task) => task.id == id).firstOrNull;
-    String intendedName(PilotBlock block) =>
-        taskFor(block.taskId)?.title ?? 'Unavailable planned task';
+    String intendedName(PilotBlock block) => block.id.startsWith('plan:')
+        ? block.contextLabel
+        : taskFor(block.taskId)?.title ?? 'Unavailable planned task';
     Future<void> saveReview() async {
       if ((override != null ||
               goalOverrides.containsValue(Contribution.regression)) &&
@@ -315,12 +327,13 @@ class _ReviewHomeState extends State<ReviewHome> {
                                           revise = false;
                                         }),
                                     child: const Text('Resume this task')),
-                              OutlinedButton(
-                                  onPressed: () => update(() {
-                                        actionBlock = block;
-                                        revise = true;
-                                      }),
-                                  child: const Text('Revise schedule')),
+                              if (!block.id.startsWith('plan:'))
+                                OutlinedButton(
+                                    onPressed: () => update(() {
+                                          actionBlock = block;
+                                          revise = true;
+                                        }),
+                                    child: const Text('Revise schedule')),
                             ]),
                           ],
                         ))),
@@ -371,6 +384,11 @@ class _ReviewHomeState extends State<ReviewHome> {
   }
 
   Future<void> _reviseBlock(PilotBlock block) async {
+    if (block.id.startsWith('plan:')) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Use Build day in Calendar to revise this block.')));
+      return;
+    }
     try {
       final zone = block.zoneId;
       DateTime civil = block.start.toLocal();

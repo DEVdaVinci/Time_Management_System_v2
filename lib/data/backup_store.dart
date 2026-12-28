@@ -6,6 +6,7 @@ import '../domain/alarm_settings.dart';
 import '../domain/calendar_time.dart';
 import '../domain/pilot_store.dart';
 import '../domain/planning.dart';
+import '../domain/day_plan.dart';
 import '../domain/review.dart';
 import '../domain/templates.dart';
 import '../domain/tracking.dart';
@@ -150,7 +151,7 @@ class BackupStore {
       DatabaseExecutor tx, _Backup backup) async {
     final current = await _version(tx);
     if (backup.version == 5 &&
-        (current == 6 || current == 7 || current == 8) &&
+        current >= 6 &&
         backup.tables.containsKey('blocks')) {
       for (final row in backup.tables['blocks']!) {
         row.putIfAbsent('contextLabel', () => 'Work');
@@ -161,15 +162,14 @@ class BackupStore {
       }
     } else if (backup.version != current &&
         !(backup.version == 6 && current == 7) &&
-        !(current == 8 && (backup.version == 6 || backup.version == 7))) {
+        !(current >= 8 && backup.version >= 6 && backup.version < current)) {
       throw const FormatException(
           'Backup schema differs from this version of the app.');
     }
-    if ((current == 7 || current == 8) &&
-        (backup.version == 5 || backup.version == 6)) {
+    if (current >= 7 && (backup.version == 5 || backup.version == 6)) {
       backup.tables.putIfAbsent('appearance_preferences', () => []);
     }
-    if (current == 8 && backup.version >= 5 && backup.version < 8) {
+    if (current >= 8 && backup.version >= 5 && backup.version < 8) {
       for (final row in backup.tables['logs'] ?? <Row>[]) {
         row.putIfAbsent('definitionId', () => null);
       }
@@ -184,6 +184,10 @@ class BackupStore {
       ]) {
         backup.tables.putIfAbsent(name, () => []);
       }
+    }
+    if (current == 9 && backup.version >= 5 && backup.version < 9) {
+      backup.tables.putIfAbsent('day_plans', () => []);
+      backup.tables.putIfAbsent('work_rules', () => []);
     }
     final schema = await _schema(tx);
     if (backup.tables.length != schema.length ||
@@ -229,6 +233,21 @@ class BackupStore {
           taskId != null && !taskIds.contains(taskId) ||
           definitionId != null && !definitionIds.contains(definitionId)) {
         throw const FormatException('Invalid recorded activity reference.');
+      }
+    }
+    final ids = {...taskIds, ...definitionIds};
+    if ((backup.tables['work_rules'] ?? <Row>[])
+        .any((r) => !ids.contains(r['id']))) {
+      throw const FormatException('Unknown object in Work rules.');
+    }
+    for (final entry in backup.tables['day_plans'] ?? <Row>[]) {
+      final plan = DayPlan.fromRow(_payload(entry));
+      for (final block in plan.blocks) {
+        for (final item in block.items) {
+          if (item.selected != null && !ids.contains(item.selected)) {
+            throw const FormatException('Unknown object in saved day.');
+          }
+        }
       }
     }
     if ((backup.tables['current_activities'] ?? <Row>[])
@@ -369,6 +388,16 @@ class BackupStore {
           break;
         case 'focus_lists':
           FocusList.fromRow(_payload(row));
+          break;
+        case 'day_plans':
+          final plan = DayPlan.fromRow(_payload(row));
+          if (plan.id != row['id']) {
+            throw const FormatException('Mismatched day identity.');
+          }
+          plan.validate();
+          break;
+        case 'work_rules':
+          WorkRule.values.byName(row['rule'] as String);
           break;
         case 'routine_templates':
           RoutineTemplate.fromRow(_payload(row));

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../data/planning_store.dart';
 import '../data/review_store.dart';
 import '../domain/insights.dart';
+import '../data/sqlite_pilot_store.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/planning.dart';
 import '../domain/review.dart';
@@ -41,6 +42,7 @@ class _InsightsHomeState extends State<InsightsHome> {
   final _chartKey = GlobalKey();
   final _subscriptions = <StreamSubscription<void>>[];
   late InsightPeriod _period;
+  Duration? _workTime;
   List<PilotLog> _logs = [];
   List<PilotTask> _tasks = [];
   List<PilotSession> _sessions = [];
@@ -96,6 +98,7 @@ class _InsightsHomeState extends State<InsightsHome> {
               .toList()
           : await bounded.logsForPeriod(period.start, period.end);
       final tasks = await widget.pilot.tasks();
+      final work = source is SQLitePilotStore ? await source.workIndex() : null;
       final assessments = await widget.store.refreshAssessments(
           widget.pilot, widget.planning,
           logIds: logs.map((log) => log.id).toSet());
@@ -111,6 +114,7 @@ class _InsightsHomeState extends State<InsightsHome> {
       final organization = await widget.loadOrganization?.call();
       if (!mounted || revision != _revision) return;
       setState(() {
+        _workTime = work?.total(logs, period.start, period.end);
         _logs = logs;
         _tasks = tasks;
         _assessments = assessments;
@@ -355,6 +359,8 @@ class _InsightsHomeState extends State<InsightsHome> {
           _labelValue(_contributionLabel(value),
               _duration(report.total.contribution[value] ?? Duration.zero)),
         const Divider(),
+        if (_workTime != null)
+          _labelValue('Work across all categories', _duration(_workTime!)),
         Text('Schedule adherence',
             style: Theme.of(context).textTheme.titleMedium),
         for (final value in Adherence.values)
