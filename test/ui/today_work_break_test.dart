@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:time_management_system/domain/day_plan.dart';
 import 'package:time_management_system/domain/voice_commands.dart';
 import 'package:time_management_system/ui/pilot_home.dart';
+import 'package:time_management_system/ui/day_builder.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -119,78 +120,135 @@ void main() {
     }
   });
 
-  testWidgets(
-      'Break cancellation and the red X affect only explicitly selected timers',
-      (tester) async {
-    final db = await _open(tester);
-    try {
-      final now = DateTime.now();
-      await tester.runAsync(() async {
-        await db.saveTask(const PilotTask(id: 'goal', title: 'Training'));
-        await db.startSession(PilotSession(
-            id: 'work',
-            startedAt: now.subtract(const Duration(hours: 1)),
-            taskId: 'goal'));
-        await db.tracking.savePreferences(
-            const TrackingPreferences(defaultEndCurrent: false));
-        await db.tracking.startActivities([
-          for (final name in ['Writing', 'Music'])
-            CurrentActivity(
-                id: name,
-                title: name,
-                startedAt: now.subtract(const Duration(minutes: 8)))
-        ]);
-      });
-      await _home(tester, db);
-      for (final confirm in [false, true]) {
-        await _tap(tester, find.text('Break'));
-        await _tap(tester, find.text('5 minutes'));
-        expect(
-            find.descendant(
-                of: find.byType(AlertDialog),
-                matching: find.byIcon(Icons.close)),
-            findsNothing);
-        await _tap(
-            tester,
-            find.descendant(
-                of: find.byType(AlertDialog), matching: find.text('Writing')));
-        expect(
-            find.descendant(
-                of: find.byType(AlertDialog),
-                matching: find.byIcon(Icons.close)),
-            findsOneWidget);
-        await _tap(tester, find.text(confirm ? 'Start break' : 'Cancel'));
-        if (!confirm) {
-          expect(await tester.runAsync(db.logs), isEmpty);
-          expect((await tester.runAsync(db.sessions))!.single.endedAt, isNull);
-          expect(await tester.runAsync(db.tracking.currentActivities),
-              hasLength(2));
+  for (final scheduled in [false, true]) {
+    testWidgets(
+        '${scheduled ? "Scheduled" : "Manual"} Break cancellation, selected endings and resumption',
+        (tester) async {
+      final db = await _open(tester);
+      try {
+        final now = DateTime.now();
+        await tester.runAsync(() async {
+          await db.saveTask(const PilotTask(id: 'goal', title: 'Training'));
+          if (scheduled) {
+            final today = DateTime(now.year, now.month, now.day);
+            await db.saveDay(DayPlan('today', 'Recovery', today, [
+              DayBlock(
+                  id: 'rest',
+                  name: 'Stretch',
+                  minute: 0,
+                  minutes: 1440,
+                  type: 'Break')
+            ]));
+          }
+          await db.startSession(PilotSession(
+              id: 'work',
+              startedAt: now.subtract(const Duration(hours: 1)),
+              taskId: 'goal'));
+          await db.tracking.savePreferences(
+              const TrackingPreferences(defaultEndCurrent: false));
+          await db.tracking.startActivities([
+            for (final name in ['Writing', 'Music'])
+              CurrentActivity(
+                  id: name,
+                  title: name,
+                  startedAt: now.subtract(const Duration(minutes: 8)))
+          ]);
+        });
+        await _home(tester, db);
+        final guidance = find.byType(BlockGuidance);
+        final start =
+            find.descendant(of: guidance, matching: find.text('Start break'));
+        final dialog = find.byType(AlertDialog);
+        for (final confirm in [false, true]) {
+          if (scheduled) {
+            await tester.scrollUntilVisible(start, 180,
+                scrollable: find.byType(Scrollable).first, maxScrolls: 12);
+            await tester.pumpAndSettle();
+            expect(start, findsOneWidget);
+            await _tap(tester, start);
+          } else {
+            await _tap(tester, find.text('Break'));
+          }
+          await _tap(tester, find.text('5 minutes'));
+          expect(
+              find.descendant(
+                  of: find.byType(AlertDialog),
+                  matching: find.byIcon(Icons.close)),
+              findsNothing);
+          await _tap(
+              tester,
+              find.descendant(
+                  of: find.byType(AlertDialog),
+                  matching: find.text('Writing')));
+          expect(
+              find.descendant(
+                  of: find.byType(AlertDialog),
+                  matching: find.byIcon(Icons.close)),
+              findsOneWidget);
+          await _tap(
+              tester,
+              find.descendant(
+                  of: dialog,
+                  matching: find.text(confirm ? 'Start break' : 'Cancel')));
+          expect(dialog, findsNothing);
+          if (!confirm) {
+            expect(await tester.runAsync(db.logs), isEmpty);
+            final original = (await tester.runAsync(db.sessions))!.single;
+            expect(original.id, 'work');
+            expect(original.endedAt, isNull);
+            if (scheduled) expect(start, findsOneWidget);
+            expect(await tester.runAsync(db.tracking.currentActivities),
+                hasLength(2));
+          }
         }
+        final active =
+            (await tester.runAsync(db.tracking.currentActivities))!.single;
+        final session = (await tester.runAsync(db.sessions))!
+            .singleWhere((x) => x.endedAt == null);
+        final ended = (await tester.runAsync(db.logs))!.single;
+        expect(active.title, 'Music');
+        expect(ended.title, 'Writing');
+        expect(session.startedAt, ended.end);
+        expect(session.mode, 'break');
+        expect(session.resumeTaskId, 'goal');
+        expect(session.plannedEnd!.difference(session.startedAt),
+            const Duration(minutes: 5));
+        if (scheduled) {
+          expect(
+              find.descendant(
+                  of: guidance, matching: find.textContaining('On break')),
+              findsOneWidget);
+          expect(start, findsNothing);
+          await tester.scrollUntilVisible(find.text('Resume work'), -180,
+              scrollable: find.byType(Scrollable).first, maxScrolls: 12);
+          await tester.pumpAndSettle();
+        }
+        expect(find.textContaining(RegExp(r'^\d+:\d{2} remaining$')),
+            findsOneWidget);
+        await _tap(tester, find.text('Resume work'));
+        final sessions = (await tester.runAsync(db.sessions))!;
+        final resumed = sessions.singleWhere((s) => s.endedAt == null);
+        expect(resumed.taskId, 'goal');
+        expect(resumed.mode, 'active');
+        expect(sessions.singleWhere((s) => s.id == 'work').endedAt,
+            session.startedAt);
+        expect(sessions.singleWhere((s) => s.id == session.id).endedAt,
+            resumed.startedAt);
+        expect(await tester.runAsync(db.logs), hasLength(1));
+        if (scheduled) {
+          await tester.scrollUntilVisible(start, 180,
+              scrollable: find.byType(Scrollable).first, maxScrolls: 12);
+          await tester.pumpAndSettle();
+          expect(start, findsOneWidget);
+        }
+        expect(
+            (await tester.runAsync(db.tracking.currentActivities))!.single.id,
+            active.id);
+      } finally {
+        await _close(tester, db);
       }
-      final active =
-          (await tester.runAsync(db.tracking.currentActivities))!.single;
-      final session = (await tester.runAsync(db.sessions))!
-          .singleWhere((x) => x.endedAt == null);
-      final ended = (await tester.runAsync(db.logs))!.single;
-      expect(active.title, 'Music');
-      expect(ended.title, 'Writing');
-      expect(session.startedAt, ended.end);
-      expect(session.mode, 'break');
-      expect(session.resumeTaskId, 'goal');
-      expect(session.plannedEnd!.difference(session.startedAt),
-          const Duration(minutes: 5));
-      await _tap(tester, find.text('Resume work'));
-      expect(
-          (await tester.runAsync(db.sessions))!
-              .singleWhere((s) => s.endedAt == null)
-              .taskId,
-          'goal');
-      expect((await tester.runAsync(db.tracking.currentActivities))!.single.id,
-          active.id);
-    } finally {
-      await _close(tester, db);
-    }
-  });
+    });
+  }
 
   test('typed and voice Break requests respect canceled confirmation',
       () async {
