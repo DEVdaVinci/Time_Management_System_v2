@@ -83,6 +83,78 @@ DayPlan makePlan({String type = 'Routine'}) =>
     ]);
 
 void main() {
+  scenario('editing tomorrow preserves the morning, template and appointment',
+      (t, db, options) async {
+    final morning = DayPlan('day:2026-12-07', 'Monday morning', day, [
+      DayBlock(
+          id: 'exercise',
+          name: 'Exercise',
+          minute: 420,
+          minutes: 30,
+          window: 30,
+          groups: [
+            PlanGroup(
+                items: [PlanItem('object:walk', minutes: 30, status: 'done')])
+          ]),
+      DayBlock(
+          id: 'routine',
+          name: 'Get ready',
+          minute: 480,
+          minutes: 45,
+          groups: [
+            PlanGroup(
+                items: [PlanItem('object:food'), PlanItem('object:read')]),
+            PlanGroup(ordered: false, items: [
+              PlanItem('object:walk', required: false),
+              PlanItem('object:read', required: false)
+            ])
+          ])
+    ]);
+    final tomorrow = day.add(const Duration(days: 1));
+    final appointment = tomorrow.add(const Duration(hours: 9));
+    await t.runAsync(() async {
+      await db.saveTask(const PilotTask(id: 'walk', title: 'Walk'));
+      await db.saveBlock(PilotBlock(
+          id: 'fixed',
+          taskId: 'read',
+          start: appointment,
+          end: appointment.add(const Duration(hours: 1))));
+      await db.saveDay(morning);
+      await db
+          .saveDay(DayPlan('template', 'Morning', null, morning.copyBlocks()));
+    });
+    final before = (await t.runAsync(db.dayPlans))!;
+    final fresh = (await t.runAsync(() => PlanChoices.load(db)))!;
+    await t.pumpWidget(MaterialApp(home: DayBuilder(db, tomorrow, fresh)));
+    await tap(t, find.text('Copy day'));
+    await tap(t, find.text('Monday morning'));
+    await tap(t, find.text('Exercise'));
+    await t.enterText(
+        find.widgetWithText(TextFormField, 'Duration (min)'), '20');
+    await tap(t, find.text('Done'));
+    await tap(t, find.text('Preview day'));
+    expect(find.textContaining('exceeds capacity by 10 min'), findsOneWidget);
+    await tap(t, find.textContaining('with conflicts'));
+    final after = (await t.runAsync(db.dayPlans))!;
+    for (final source in before) {
+      expect(
+          after.singleWhere((p) => p.id == source.id).toRow(), source.toRow());
+    }
+    final copy = after.singleWhere((p) => p.date == tomorrow);
+    expect(copy.blocks.first.minutes, 20);
+    expect(copy.blocks.first.window, 30);
+    expect(copy.blocks.first.items.single.pending, isTrue);
+    expect(copy.blocks.first.items.single.required, isTrue);
+    final routine = copy.blocks.last;
+    expect(routine.available.single.selected, 'food');
+    expect(routine.groups.last.ordered, isFalse);
+    expect(routine.groups.last.items.every((e) => !e.required), isTrue);
+    final fixed =
+        (await t.runAsync(db.blocks))!.singleWhere((b) => b.id == 'fixed');
+    expect(fixed.start, appointment);
+    expect(fixed.end, appointment.add(const Duration(hours: 1)));
+  });
+
   scenario(
       'template and copy keep item rules and timings with independent progress',
       (t, db, options) async {
