@@ -93,6 +93,46 @@ class _PilotHomeState extends State<PilotHome> {
 
   PlanChoices? _options;
   WorkIndex? _work;
+  List<PilotLog> _todayLogs = const [];
+  List<LogAssessment> _todayAssessments = const [];
+  Duration _aligned = Duration.zero;
+  DateTime? _workDay;
+  Duration _finishedWork = Duration.zero;
+  int? _lastMinute;
+  String _plannedWork(PilotBlock block) {
+    final index = _work;
+    if (index == null) return '';
+    final planned = _planned[block.taskId];
+    if (planned == null) return '${index.explain(block.taskId)}\n';
+    final choices = planned.items.map((item) => item.selected).toSet();
+    if (choices.isEmpty || choices.contains(null)) {
+      return 'Work depends on your choices\n';
+    }
+    final classifications = choices.map(index.counts).toSet();
+    if (classifications.length > 1) return 'Mixed Work classifications\n';
+    if (choices.length == 1) return '${index.explain(choices.first)}\n';
+    return switch (classifications.single) {
+      true => 'All selected items count as Work\n',
+      false => 'Selected items are excluded from Work\n',
+      null => 'Work unclassified\n'
+    };
+  }
+
+  // Use the same goal-based coverage as Review, independent of sessions or
+  // block labels. Limit history reads to Today and to the current local date.
+  void _updateWorkTotal(DateTime now) {
+    if (_work == null || _todayLogs.isEmpty) {
+      _finishedWork = Duration.zero;
+      _aligned = Duration.zero;
+      return;
+    }
+    final totals = reviewTotals(
+        _day(now), now, _todayLogs, _todayAssessments, _tasks,
+        workIndex: _work);
+    _finishedWork = totals.work;
+    _aligned = totals.byAdherence[Adherence.aligned] ?? Duration.zero;
+  }
+
   Map<String, DayBlock> _planned = {};
   Map<String, DayPlan> _owners = {};
   Future<void> _buildDay(DateTime date,
@@ -128,6 +168,7 @@ class _PilotHomeState extends State<PilotHome> {
   List<PilotReminder> _reminders = [];
   StreamSubscription<void>? _subscription;
   StreamSubscription<void>? _plansSubscription;
+  StreamSubscription<void>? _reviewSubscription;
   Timer? _clock;
   OrganizationSnapshot? _organization;
   final Set<String> _reminded = {};
@@ -141,12 +182,30 @@ class _PilotHomeState extends State<PilotHome> {
   void initState() {
     super.initState();
     _subscription = _store.changes.listen((_) => _refresh());
-    _plansSubscription = widget.planning?.changes.listen((_) => _refresh());
+    final source = _store;
+    final planning = widget.planning ??
+        (source is SQLitePilotStore ? source.planning : null);
+    _plansSubscription = planning?.changes.listen((_) => _refresh());
+    if (source is SQLitePilotStore) {
+      _reviewSubscription = source.review.changes.listen((_) {
+        if (_index == 0) unawaited(_refresh());
+      });
+    }
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted &&
-          _index == 0 &&
-          (_currentSession != null || DateTime.now().second == 0)) {
-        setState(() {});
+      final now = DateTime.now();
+      if (mounted && _index == 0) {
+        final minute = now.millisecondsSinceEpoch ~/ 60000;
+        if (_lastMinute != minute) {
+          _lastMinute = minute;
+          if (_store is SQLitePilotStore &&
+              !DateUtils.isSameDay(now, _workDay)) {
+            unawaited(_refresh());
+          } else {
+            setState(() => _updateWorkTotal(now));
+          }
+        } else if (_currentSession != null) {
+          setState(() {});
+        }
       }
       if (mounted && DateTime.now().second % 15 == 0) {
         unawaited(_checkPending());
@@ -157,6 +216,7 @@ class _PilotHomeState extends State<PilotHome> {
 
   @override
   void dispose() {
+    _reviewSubscription?.cancel();
     _plansSubscription?.cancel();
     _subscription?.cancel();
     _clock?.cancel();
@@ -170,26 +230,35 @@ class _PilotHomeState extends State<PilotHome> {
     try {
       final tasks = await _store.tasks();
       final captures = await _store.captures();
-      final blocks = await _store.blocks();
       final source = _store;
-      final plans = source is SQLitePilotStore &&
-              blocks.any((b) => b.id.startsWith('plan:'))
-          ? (await source.dayPlans()).where((p) => p.date != null).toList()
-          : <DayPlan>[];
-      final options = source is SQLitePilotStore && plans.isNotEmpty
-          ? await PlanChoices.load(source)
-          : null;
-
+      final schedule =
+          source is SQLitePilotStore ? await source.scheduleSnapshot() : null;
+      final blocks = schedule?.blocks ?? await source.blocks();
+      final plans = schedule?.plans ?? const <DayPlan>[];
       final sessions = await _store.sessions();
       final reminders = await _store.reminders();
       final organization = await widget.organization?.snapshot();
       final currentActivities =
           await widget.tracking?.currentActivities() ?? <CurrentActivity>[];
+      final day = _day(DateTime.now());
+      final isToday = _index == 0;
+      final logs = source is SQLitePilotStore && isToday
+          ? await source.logsForPeriod(day, _nextDay(day))
+          : <PilotLog>[];
+      final assessments = source is SQLitePilotStore && logs.isNotEmpty
+          ? await source.review.refreshAssessments(source, source.planning,
+              logIds: logs.map((l) => l.id).toSet())
+          : <LogAssessment>[];
       final work = source is SQLitePilotStore &&
-              (tasks.isNotEmpty ||
+              (logs.isNotEmpty ||
+                  tasks.isNotEmpty ||
                   currentActivities.isNotEmpty ||
-                  plans.isNotEmpty)
-          ? await source.workIndex()
+                  plans.isNotEmpty ||
+                  sessions.any((s) => s.endedAt == null))
+          ? await source.workIndex(tasks: tasks)
+          : null;
+      final options = source is SQLitePilotStore && plans.isNotEmpty
+          ? await PlanChoices.load(source, tasks: tasks, workIndex: work)
           : null;
       if (!mounted || request != _refreshGeneration) return;
       setState(() {
@@ -199,6 +268,12 @@ class _PilotHomeState extends State<PilotHome> {
 
         _options = options;
         _work = work;
+        if (isToday) {
+          _workDay = day;
+          _todayLogs = logs;
+          _todayAssessments = assessments;
+          _updateWorkTotal(DateTime.now());
+        }
         _planned = {
           for (final p in plans)
             for (final b in p.blocks) 'plan:${b.id}': b
@@ -273,6 +348,7 @@ class _PilotHomeState extends State<PilotHome> {
   void _navigate(int index) {
     if (_index == index) return;
     setState(() => _index = index);
+    if (index == 0 && _store is SQLitePilotStore) unawaited(_refresh());
     if (index == 3 && widget.tracking == null) {
       unawaited(_refreshLogs(reset: true));
     } else {
@@ -335,9 +411,8 @@ class _PilotHomeState extends State<PilotHome> {
                     : OrganizationKind.activity,
                 definition.id),
             title: definition.title,
-            subtitle: definition.kind == WorkKind.undefined
-                ? 'Undefined'
-                : definition.description,
+            undefined: definition.kind == WorkKind.undefined,
+            subtitle: definition.description,
             lastUsedAt: lastUsed[definition.id],
             useCount: counts[definition.id] ?? 0),
     ];
@@ -369,6 +444,7 @@ class _PilotHomeState extends State<PilotHome> {
                                 ? OrganizationKind.action
                                 : OrganizationKind.activity,
                         object.id),
+                    undefined: object.kind == 'undefined',
                     title: object.title);
               },
         allowedKinds: const {
@@ -653,7 +729,9 @@ class _PilotHomeState extends State<PilotHome> {
               label: const Text('Build day')),
       ]),
       if (_work != null) ...[
-        if (session?.taskId != null) Text(_work!.explain(session!.taskId)),
+        if (session?.taskId != null)
+          Text(
+              '${_title(session!.taskId)} · ${_work!.explain(session.taskId)}'),
         for (final a in _currentActivities)
           Text('${a.title} · ${_work!.explain(a.taskId ?? a.definitionId)}'),
       ],
@@ -715,7 +793,8 @@ class _PilotHomeState extends State<PilotHome> {
                       onPressed: _startWork,
                       icon: const Icon(Icons.play_arrow),
                       label: const Text('Start work')),
-                if (session?.mode == 'active')
+                if (session?.mode == 'active' ||
+                    (session == null && _currentActivities.isNotEmpty))
                   FilledButton.icon(
                       onPressed: _startBreak,
                       icon: const Icon(Icons.coffee_outlined),
@@ -769,6 +848,18 @@ class _PilotHomeState extends State<PilotHome> {
             icon: const Icon(Icons.fact_check_outlined),
             label: const Text('Check in')),
       ]),
+      if (_work != null)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.flag_outlined),
+          title: const Text('Work since midnight'),
+          subtitle: Text(
+              'Finished entries · overlapping time counted once\nSchedule adherence · ${_aligned.inHours}h ${_aligned.inMinutes % 60}m aligned'),
+          trailing: Text(
+              '${_finishedWork.inHours}h ${_finishedWork.inMinutes % 60}m',
+              style: Theme.of(context).textTheme.titleMedium),
+          onTap: widget.onReview,
+        ),
       _heading('Scheduled now'),
       if (current.isEmpty) _empty('Nothing scheduled at this time.'),
       if (_blocks
@@ -781,7 +872,7 @@ class _PilotHomeState extends State<PilotHome> {
         if (_planned.containsKey(b.taskId) && _options != null)
           BlockGuidance(_store as SQLitePilotStore, _owners[b.taskId]!,
               _planned[b.taskId]!, _options!, session,
-              key: ValueKey(b.id))
+              startBreak: _startBreak, key: ValueKey(b.id))
         else
           _blockTile(b),
       _heading('Up next'),
@@ -895,14 +986,15 @@ class _PilotHomeState extends State<PilotHome> {
       }
       return;
     }
-    final active =
-        await widget.tracking?.currentActivities() ?? _currentActivities;
+    final source = _store;
+    final tracking = widget.tracking ??
+        (source is SQLitePilotStore ? source.tracking : null);
+    final active = await tracking?.currentActivities() ?? _currentActivities;
     if (!mounted) return;
-    final selected = await chooseEndings(context, widget.tracking, active,
+    final selected = await chooseEndings(context, tracking, active,
         title: 'Start break', showTime: false);
     if (selected == null || !mounted) return;
     final now = DateTime.now();
-    final source = _store;
     final next = PilotSession(
         id: newId(),
         taskId: breakTaskId,
@@ -911,10 +1003,14 @@ class _PilotHomeState extends State<PilotHome> {
         resumeTaskId:
             session?.mode == 'break' ? session?.resumeTaskId : session?.taskId,
         plannedEnd: now.add(Duration(minutes: duration)));
-    await _perform(() => source is SQLitePilotStore
-        ? source.startSession(next, endIds: selected.ids)
-        : source.startSession(next));
-    unawaited(_checkPending(transition: true));
+    await _perform(() async {
+      if (source is SQLitePilotStore) {
+        await source.startSession(next, endIds: selected.ids);
+      } else {
+        await source.startSession(next);
+      }
+      if (mounted) unawaited(_checkPending(transition: true));
+    });
   }
 
   Future<void> _resume() async {
@@ -1510,7 +1606,7 @@ class _PilotHomeState extends State<PilotHome> {
         leading: const Icon(Icons.schedule),
         title: Text(_title(block.taskId)),
         subtitle: Text(
-            '${_work?.explain(block.taskId) ?? ''}${_work == null ? '' : '\n'}${block.contextLabel}${block.unrestricted ? ' · Free choice' : ''}\n${block.latestStart == null && block.latestEnd == null ? _range(block.start, block.end) : 'Start ${_range(block.start, block.latestStart ?? block.start)} · End ${_range(block.end, block.latestEnd ?? block.end)}'}'),
+            '${_plannedWork(block)}${block.contextLabel}${block.unrestricted ? ' · Free choice' : ''}\n${block.latestStart == null && block.latestEnd == null ? _range(block.start, block.end) : 'Start ${_range(block.start, block.latestStart ?? block.start)} · End ${_range(block.end, block.latestEnd ?? block.end)}'}'),
         onTap: () => _openBlock(block),
       ));
 

@@ -26,9 +26,15 @@ void main() {
     try {
       await tester.pumpWidget(
           TimeManagementApp(store: store, device: device, cues: cues));
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
+      // SQLite FFI completes on the real event loop. Wait for the shell
+      // to be ready even on a busy runner instead of assuming a fixed delay.
+      final ready = find.byType(NavigationBar);
+      for (var pass = 0; pass < 80 && ready.evaluate().isEmpty; pass++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)));
+        await tester.pump();
+      }
+      expect(ready, findsOneWidget);
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byTooltip('Life plan and goals'));
       await tester.pump();

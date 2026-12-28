@@ -20,11 +20,20 @@ Future<void> renameOccurrences(
 }
 
 extension DailyStore on SQLitePilotStore {
-  Future<List<DayPlan>> dayPlans() => _list(
-      'day_plans',
-      'id',
-      (row) => DayPlan.fromRow((jsonDecode(row['payload'] as String) as Map)
-          .cast<String, Object?>()));
+  Future<List<DayPlan>> dayPlans() => readDayPlans(_db);
+  Future<List<DayPlan>> readDayPlans(DatabaseExecutor db,
+      {bool scheduledOnly = false}) async {
+    final records = await db.query('day_plans', orderBy: 'id');
+    final plans = <DayPlan>[];
+    for (final row in records) {
+      final payload =
+          (jsonDecode(row['payload'] as String) as Map).cast<String, Object?>();
+      if (!scheduledOnly || payload['date'] != null)
+        plans.add(DayPlan.fromRow(payload));
+    }
+    return plans;
+  }
+
   Future<void> saveDay(DayPlan plan,
           {DayPlan? expected, bool createOnly = false}) =>
       _write((db) =>

@@ -223,15 +223,22 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   Future<List<PilotCapture>> captures() =>
       _list('captures', 'createdAt DESC', PilotCapture.fromRow);
   @override
-  Future<List<PilotBlock>> blocks() => _allBlocks();
+  Future<List<PilotBlock>> blocks() async => (await scheduleSnapshot()).blocks;
 
-  Future<List<PilotBlock>> _allBlocks() async {
-    final blocks = await _list('blocks', 'start, end', PilotBlock.fromRow);
-    for (final plan in await dayPlans()) {
-      if (plan.date != null) blocks.addAll(plan.schedule());
-    }
-    return blocks..sort((a, b) => a.start.compareTo(b.start));
-  }
+  /// Calendar, Today and Review need the same revision of each block and
+  /// its guidance. Keep old calendar entries as their native editable rows.
+  Future<({List<PilotBlock> blocks, List<DayPlan> plans})> scheduleSnapshot() =>
+      _db.transaction((db) async {
+        final blocks = (await db.query('blocks', orderBy: 'start, end'))
+            .map(PilotBlock.fromRow)
+            .toList();
+        final plans = await readDayPlans(db, scheduledOnly: true);
+        for (final plan in plans) {
+          blocks.addAll(plan.schedule());
+        }
+        blocks.sort((a, b) => a.start.compareTo(b.start));
+        return (blocks: blocks, plans: plans);
+      }, exclusive: false);
 
   @override
   Future<List<PilotLog>> logs() =>
