@@ -26,7 +26,8 @@ Future<Map<String, SharedObject>> sharedObjects(SQLitePilotStore store,
   final allTasks = tasks ?? await store.tasks();
   final defs = definitions ?? await store.planning.definitions();
   final names = {for (final d in defs) d.id: d.title};
-  final index = workIndex ?? await store.workIndex();
+  final index =
+      workIndex ?? await store.workIndex(tasks: allTasks, definitions: defs);
   return {
     for (final t in allTasks)
       t.id: SharedObject(t.id, t.title, 'task', index.explain(t.id),
@@ -71,6 +72,7 @@ Future<SharedObject?> editShared(
                         onChanged: (v) => update(() => title = v.trim())),
                     DropdownButtonFormField<String>(
                         value: kind,
+                        isExpanded: true,
                         decoration: const InputDecoration(labelText: 'Type'),
                         items: [
                           for (final entry in const {

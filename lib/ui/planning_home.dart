@@ -210,7 +210,9 @@ class _PlanningHomeState extends State<PlanningHome> {
                           trailing: const Icon(Icons.chevron_right))),
               ]),
               _section('Activities & actions', () => _editDefinition(), [
-                if (definitions.any((definition) => !definition.archived))
+                if (definitions.any((definition) =>
+                    !definition.archived &&
+                    definition.kind != WorkKind.undefined))
                   OutlinedButton.icon(
                       onPressed: () => _instantiate(),
                       icon: const Icon(Icons.playlist_add),
@@ -523,7 +525,8 @@ class _PlanningHomeState extends State<PlanningHome> {
                 OutlinedButton(
                     onPressed: () async {
                       final chosen = await _selectDefinitions(
-                          options: definitions.where((d) => !d.archived),
+                          options: definitions.where((d) =>
+                              !d.archived && d.kind != WorkKind.undefined),
                           kinds: {
                             OrganizationKind.action,
                             OrganizationKind.activity
@@ -548,8 +551,11 @@ class _PlanningHomeState extends State<PlanningHome> {
                         : selectedRoots.map(_definitionName).join(', ')))
               else
                 _choices(
-                    definitions.where((item) => !item.archived).map((item) =>
-                        (item.id, '${item.title} · ${item.kind.name}')),
+                    definitions
+                        .where((item) =>
+                            !item.archived && item.kind != WorkKind.undefined)
+                        .map((item) =>
+                            (item.id, '${item.title} · ${item.kind.name}')),
                     selectedRoots,
                     update),
               for (final slot in needed())
