@@ -353,6 +353,7 @@ void main() {
           id: 'first',
           title: 'Before breakfast',
           definitionId: 'routine',
+          performedSteps: const ['Collected a reserved book'],
           start: today,
           end: today.add(const Duration(minutes: 45))));
       await store.saveLog(PilotLog(
@@ -392,6 +393,11 @@ void main() {
       await tester.tap(find.text('Before breakfast · Routine').last);
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Usual steps'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Steps performed'));
+      await tester.pumpAndSettle();
+      expect(find.text('Collected a reserved book'), findsOneWidget);
+      await tester.tap(find.text('Steps performed'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Usual steps'));
       await tester.pumpAndSettle();

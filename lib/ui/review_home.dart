@@ -322,6 +322,11 @@ class _ReviewHomeState extends State<ReviewHome> {
                     for (final step in object.steps) ListTile(title: Text(step))
                   ]),
               ],
+              if (log.performedSteps.isNotEmpty)
+                ExpansionTile(title: const Text('Steps performed'), children: [
+                  for (final step in log.performedSteps)
+                    ListTile(title: Text(step))
+                ]),
               if (review.override != null)
                 Text('Saved adherence: ${review.override!.name}',
                     style: Theme.of(context).textTheme.titleMedium),
