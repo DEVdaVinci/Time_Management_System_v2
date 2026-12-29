@@ -1,5 +1,7 @@
 import 'pilot_store.dart';
 import 'planning.dart';
+import 'day_plan.dart';
+import 'organization.dart';
 
 enum Adherence { aligned, deviation, unknown, mixed }
 
@@ -137,7 +139,7 @@ class StateSample {
 bool _overlap(DateTime a, DateTime b, DateTime c, DateTime d) =>
     a.isBefore(d) && c.isBefore(b);
 bool _exact(DateTime instant, DateTime? latest) =>
-    latest == null || instant == latest;
+    latest == null || instant.isAtSameMomentAs(latest);
 
 /// Assessment treats uncertain time as unknown. A known simultaneous match wins
 /// over other scheduled blocks, while explicit Focus exclusion remains visible.
@@ -147,9 +149,38 @@ List<ReviewSegment> assessLog(PilotLog log,
     required List<Goal> goals,
     required List<WorkDefinition> definitions,
     required List<FocusList> focusLists,
+    OrganizationSnapshot? organization,
     required ReviewSettings settings}) {
   final graph = GoalGraph(goals, tasks);
   final task = graph.tasks[log.taskId];
+  final work = WorkGraph(definitions);
+  final focusById = {for (final f in focusLists) f.id: f};
+  final allowedLeaves = <String, Set<String>>{};
+  final definition = work.items[log.definitionId];
+  final ref = task != null
+      ? ObjectRef(OrganizationKind.task, task.id)
+      : definition == null
+          ? null
+          : ObjectRef(
+              definition.kind == WorkKind.action
+                  ? OrganizationKind.action
+                  : OrganizationKind.activity,
+              definition.id);
+  final categoryPaths = <String>{};
+  if (organization != null && ref != null) {
+    var category = organization.assignedCategory(ref);
+    final seen = <String>{};
+    final categories = {for (final c in organization.categories) c.id: c};
+    while (category != null && seen.add(category.id)) {
+      categoryPaths.add(organization.categoryPath(category.id));
+      category = categories[category.parentId];
+    }
+  }
+  final focusKey = task != null
+      ? 'task:${task.id}'
+      : definition != null
+          ? '${definition.kind == WorkKind.undefined ? 'activity' : definition.kind.name}:${definition.id}'
+          : null;
   final associatedGoals = <String>{};
   void ancestors(String id) {
     if (!associatedGoals.add(id)) return;
@@ -211,20 +242,59 @@ List<ReviewSegment> assessLog(PilotLog log,
     final current = relevant
         .where((b) => _overlap(start, end, b.start, b.latestEnd ?? b.end))
         .toList();
-    final exactMatches = current
+    bool permitted(PilotBlock b) {
+      if (b.permits(task)) return true;
+      if (!b.id.startsWith('plan:')) return false;
+      // A schedule block can have an explicit selection or a bank left open
+      // until Today. Expand the latter at each focus-list time boundary.
+      if (definition != null && b.allowedTaskIds.contains(definition.id)) {
+        return true;
+      }
+      if (b.allowedCategories.any(categoryPaths.contains)) return true;
+      for (final rule in b.allowedCategories) {
+        if (rule == '*' &&
+            task != null &&
+            !task.archived &&
+            !task.effectiveCompleted) return true;
+        if (rule.startsWith('activity:') && definition != null) {
+          final root = rule.substring('activity:'.length);
+          if (work.items.containsKey(root) &&
+              allowedLeaves
+                  .putIfAbsent(root, () => work.leafIds(root))
+                  .contains(definition.id)) {
+            return true;
+          }
+        }
+        if (rule.startsWith('focus:') && focusKey != null) {
+          final list = focusById[rule.substring('focus:'.length)];
+          if (list != null &&
+              resolveFocus(start, [list], graph, work)
+                  .included
+                  .contains(focusKey)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    final matching = current.where(permitted).toList();
+    final exactMatches = matching
         .where((b) =>
-            b.permits(task) &&
-            !start.isBefore(b.latestStart ?? b.start) &&
-            !end.isAfter(b.end))
+            !start.isBefore(b.latestStart ?? b.start) && !end.isAfter(b.end))
         .toList();
     final uncertain = current.any(
         (b) => !_exact(b.start, b.latestStart) || !_exact(b.end, b.latestEnd));
-    final possibleMatch = current.any((b) => b.permits(task));
+    final possibleMatch = matching.isNotEmpty;
     final explicitAllowance = exactMatches.any((b) => b.hasExplicitAllowance);
     Adherence adherence;
     String reason;
     final breakMode = log.context == 'break';
-    if (breakMode && task != null) {
+    if (exactMatches.any((b) => b.id.startsWith('plan:'))) {
+      adherence = Adherence.aligned;
+      reason =
+          'Matches ${exactMatches.firstWhere((b) => b.id.startsWith('plan:')).contextLabel}.';
+    } else if (breakMode && task != null) {
       final hasRules = settings.breakTaskIds.isNotEmpty ||
           settings.breakCategories.isNotEmpty;
       final allowed = settings.breakTaskIds.contains(task.id) ||
@@ -249,9 +319,14 @@ List<ReviewSegment> assessLog(PilotLog log,
       reason = explicitAllowance
           ? 'Permitted by scheduled activity policy: $contexts.'
           : 'Matches scheduled block: $contexts.';
-    } else if (task == null) {
+    } else if (task == null &&
+        (definition == null ||
+            !current.any((block) =>
+                block.id.startsWith('plan:') && block.hasExplicitAllowance))) {
       adherence = Adherence.unknown;
-      reason = 'No linked task. Add a task to evaluate.';
+      reason = definition == null
+          ? 'No linked task. Add a task to evaluate.'
+          : 'The schedule has no rule for this linked definition.';
     } else if (uncertain &&
         (possibleMatch ||
             current.every((b) =>
@@ -261,7 +336,9 @@ List<ReviewSegment> assessLog(PilotLog log,
       reason = 'A flexible block may apply.';
     } else if (current.isNotEmpty) {
       adherence = Adherence.deviation;
-      reason = 'Different task scheduled.';
+      reason = definition == null
+          ? 'Different task scheduled.'
+          : 'The block lists a different activity.';
     } else {
       adherence = Adherence.unknown;
       reason = 'No schedule block covers this time.';
@@ -269,16 +346,14 @@ List<ReviewSegment> assessLog(PilotLog log,
     final activeLists = focusLists
         .where((f) => !start.isBefore(f.start) && start.isBefore(f.end))
         .toList();
-    final focus =
-        resolveFocus(start, activeLists, graph, WorkGraph(definitions));
-    final key = 'task:${log.taskId}';
+    final focus = resolveFocus(start, activeLists, graph, work);
     final focusWarning = !breakMode &&
         !explicitAllowance &&
-        task != null &&
+        focusKey != null &&
         activeLists.isNotEmpty &&
-        !focus.included.contains(key);
+        !focus.included.contains(focusKey);
     if (focusWarning) {
-      final origin = focus.sources[key]?.join(', ') ??
+      final origin = focus.sources[focusKey]?.join(', ') ??
           activeLists.map((f) => f.title).join(', ');
       reason += '/ Focus warning: $origin.';
     }
@@ -298,17 +373,19 @@ class ReviewTotals {
   const ReviewTotals(
       {required this.elapsed,
       required this.activityTime,
+      this.work = Duration.zero,
       required this.byAdherence,
       required this.byCategory,
       required this.approximateEntries});
-  final Duration elapsed, activityTime;
+  final Duration elapsed, activityTime, work;
   final Map<Adherence, Duration> byAdherence;
   final Map<String, Duration> byCategory;
   final int approximateEntries;
 }
 
 ReviewTotals reviewTotals(DateTime start, DateTime end, List<PilotLog> logs,
-    List<LogAssessment> assessments, List<PilotTask> tasks) {
+    List<LogAssessment> assessments, List<PilotTask> tasks,
+    {WorkIndex? workIndex}) {
   final byId = {for (final a in assessments) a.logId: a};
   final tasksById = {for (final t in tasks) t.id: t};
   final intervals = <({DateTime start, DateTime end, Adherence adherence})>[];
@@ -372,6 +449,7 @@ ReviewTotals reviewTotals(DateTime start, DateTime end, List<PilotLog> logs,
   }
   return ReviewTotals(
       elapsed: elapsed,
+      work: workIndex?.total(logs, start, end) ?? Duration.zero,
       activityTime: activity,
       byAdherence: totals,
       byCategory: byCategory,

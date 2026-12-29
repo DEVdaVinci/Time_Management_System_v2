@@ -130,10 +130,37 @@ class OrganizationStore {
     final records =
         await db.query(table, where: 'id = ?', whereArgs: [ref.id], limit: 1);
     if (records.isEmpty) throw ArgumentError('Unknown ${ref.kind.name}.');
-    if (table == 'work_definitions' &&
-        (jsonDecode(records.single['payload'] as String) as Map)['kind'] !=
-            ref.kind.name) {
-      throw ArgumentError('Work definition kind does not match assignment.');
+    if (table == 'work_definitions') {
+      final kind =
+          (jsonDecode(records.single['payload'] as String) as Map)['kind'];
+      // An undefined object occupies the generic activity picker slot until typed.
+      if (kind != ref.kind.name &&
+          !(kind == 'undefined' && ref.kind == OrganizationKind.activity)) {
+        throw ArgumentError('Work definition kind does not match assignment.');
+      }
+    }
+  }
+
+  /// Move the parent and its tag links inside the caller's classification write.
+  /// Create parents before children so this also works with immediate foreign keys.
+  static Future<void> promoteAssignment(
+      DatabaseExecutor db, String id, OrganizationKind kind) async {
+    if (kind == OrganizationKind.activity) return;
+    const where = 'kind = ? AND objectId = ?';
+    final keys = ['activity', id];
+    final previous = await db.query('organization_assignments',
+        where: where, whereArgs: keys);
+    if (previous.isEmpty) return;
+    await db.insert(
+        'organization_assignments', {...previous.single, 'kind': kind.name});
+    for (final tag in await db.query('organization_object_tags',
+        where: where, whereArgs: keys)) {
+      await db.insert('organization_object_tags', {...tag, 'kind': kind.name});
+    }
+    await db.delete('organization_object_tags', where: where, whereArgs: keys);
+    await db.delete('organization_assignments', where: where, whereArgs: keys);
+    if (kind == OrganizationKind.task) {
+      await _syncTask(db, await _snapshot(db), ObjectRef(kind, id));
     }
   }
 

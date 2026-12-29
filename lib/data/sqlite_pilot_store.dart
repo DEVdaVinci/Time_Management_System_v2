@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../domain/pilot_store.dart';
 import '../domain/calendar_time.dart';
+import '../domain/planning.dart';
+import '../domain/day_plan.dart';
+
 import 'planning_store.dart';
 import 'template_store.dart';
 import 'alarm_settings_store.dart';
@@ -13,10 +16,12 @@ import 'appearance_store.dart';
 import 'tracking_store.dart';
 import 'organization_store.dart';
 
+part 'daily_store.dart';
+
 class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   SQLitePilotStore._(this._db);
   final Database _db;
-  late final planning = PlanningStore.on(_db);
+  late final planning = PlanningStore.on(_db, onRename: renameOccurrences);
   late final review = ReviewStore.on(_db);
   late final voicePreferences = VoicePreferencesStore.on(_db);
   late final appearance = AppearanceStore.on(_db);
@@ -45,7 +50,7 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   static Future<SQLitePilotStore> open({String? path}) async {
     final db = await openDatabase(
       path ?? '${await getDatabasesPath()}/pilot.sqlite',
-      version: 8,
+      version: 10,
       onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
       onCreate: (db, _) async {
         for (final statement in _schema) {
@@ -59,6 +64,8 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
         await AppearanceStore.createSchema(db);
         await TrackingStore.createSchema(db);
         await OrganizationStore.createSchema(db);
+        await createDailySchema(db);
+        await _addOccurrenceColumns(db);
       },
       onUpgrade: (db, oldVersion, _) async {
         if (oldVersion < 2) await PlanningStore.createSchema(db);
@@ -87,9 +94,21 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
           await OrganizationStore.createSchema(db);
           await OrganizationStore.migrateLegacyTasks(db);
         }
+        if (oldVersion < 9) await createDailySchema(db);
+        if (oldVersion < 10) await _addOccurrenceColumns(db);
       },
     );
     return SQLitePilotStore._(db);
+  }
+
+  // Run after both the log and tracking schemas exist. Legacy entries retain
+  // unknown title provenance and no recorded steps until explicitly edited.
+  static Future<void> _addOccurrenceColumns(DatabaseExecutor db) async {
+    for (final table in ['logs', 'current_activities']) {
+      await db.execute('ALTER TABLE $table ADD COLUMN performedSteps TEXT');
+      await db.execute('ALTER TABLE $table ADD COLUMN customTitle INTEGER '
+          'CHECK (customTitle IN (0, 1))');
+    }
   }
 
   Future<void> close() async {
@@ -216,8 +235,23 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   Future<List<PilotCapture>> captures() =>
       _list('captures', 'createdAt DESC', PilotCapture.fromRow);
   @override
-  Future<List<PilotBlock>> blocks() =>
-      _list('blocks', 'start, end', PilotBlock.fromRow);
+  Future<List<PilotBlock>> blocks() async => (await scheduleSnapshot()).blocks;
+
+  /// Calendar, Today and Review need the same revision of each block and
+  /// its guidance. Keep old calendar entries as their native editable rows.
+  Future<({List<PilotBlock> blocks, List<DayPlan> plans})> scheduleSnapshot() =>
+      _db.transaction((db) async {
+        final blocks = (await db.query('blocks', orderBy: 'start, end'))
+            .map(PilotBlock.fromRow)
+            .toList();
+        final plans = await readDayPlans(db, scheduledOnly: true);
+        for (final plan in plans) {
+          blocks.addAll(plan.schedule());
+        }
+        blocks.sort((a, b) => a.start.compareTo(b.start));
+        return (blocks: blocks, plans: plans);
+      }, exclusive: false);
+
   @override
   Future<List<PilotLog>> logs() =>
       _list('logs', 'start DESC', PilotLog.fromRow);
@@ -276,6 +310,8 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
 
   @override
   Future<void> saveTask(PilotTask item) => _write((db) async {
+        await renameOccurrences(db, 'taskId', item.id, item.title);
+
         await _upsert(db, 'tasks', _taskRow(item));
         if (item.category.trim().isNotEmpty || item.tags.isNotEmpty) {
           await OrganizationStore.migrateLegacyTasks(db, taskId: item.id);
@@ -345,9 +381,13 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
         throw StateError(
             'End the current activity before editing its finalized log.');
       }
-      // Explicitly clear the optional reference when a provisional log is unlinked.
-      await _upsert(
-          db, 'logs', item.toRow()..['definitionId'] = item.definitionId);
+      // Fingerprint rows omit unknown fields. An UPDATE needs explicit nulls
+      // when the user removes a link or occurrence-specific information.
+      final row = item.toRow()
+        ..['definitionId'] = item.definitionId
+        ..putIfAbsent('performedSteps', () => null)
+        ..putIfAbsent('customTitle', () => null);
+      await _upsert(db, 'logs', row);
     });
     _logUpdates.add(item.id);
   }
@@ -369,7 +409,8 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
   }
 
   @override
-  Future<void> startSession(PilotSession item) {
+  Future<void> startSession(PilotSession item,
+      {Set<String> endIds = const {}}) {
     _validateSession(item);
     if (item.endedAt != null) {
       throw ArgumentError('A new session must be open.');
@@ -378,6 +419,9 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
       final existing =
           await db.query('sessions', where: 'id = ?', whereArgs: [item.id]);
       if (existing.isNotEmpty) return;
+      for (final id in endIds) {
+        await tracking.finishForTransition(db, id, item.startedAt);
+      }
       final active = await db.query('sessions', where: 'endedAt IS NULL');
       if (active.isNotEmpty) {
         final previous = PilotSession.fromRow(active.single);
@@ -396,6 +440,10 @@ class SQLitePilotStore implements PilotStore, DayLogQuery, LogIdentityQuery {
         }
       }
       await db.insert('sessions', item.toRow());
+    }).then((_) {
+      for (final id in endIds) {
+        _logUpdates.add(id);
+      }
     });
   }
 

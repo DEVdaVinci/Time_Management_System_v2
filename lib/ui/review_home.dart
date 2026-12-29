@@ -5,7 +5,10 @@ import '../data/planning_store.dart';
 import '../data/review_store.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/planning.dart';
+import 'shared_object.dart';
+import '../data/sqlite_pilot_store.dart';
 import '../domain/review.dart';
+import '../domain/day_plan.dart';
 import '../domain/calendar_time.dart';
 
 class ReviewHome extends StatefulWidget {
@@ -22,6 +25,8 @@ class ReviewHome extends StatefulWidget {
 }
 
 class _ReviewHomeState extends State<ReviewHome> {
+  WorkIndex? _workIndex;
+  Map<String, SharedObject> objects = {};
   List<PilotLog> logs = [];
   List<PilotTask> tasks = [];
   List<PilotBlock> blocks = [];
@@ -64,6 +69,11 @@ class _ReviewHomeState extends State<ReviewHome> {
       final nextBlocks = await widget.pilot.blocks();
       final nextSamples = await widget.store.samples(),
           nextSettings = await widget.store.settings();
+      final pilot = widget.pilot;
+      final work = pilot is SQLitePilotStore ? await pilot.workIndex() : null;
+      final shared = pilot is SQLitePilotStore
+          ? await sharedObjects(pilot, workIndex: work, tasks: nextTasks)
+          : <String, SharedObject>{};
       final nextGoals = await widget.planning.goals();
       if (!mounted || revision != _revision) return;
       setState(() {
@@ -73,6 +83,8 @@ class _ReviewHomeState extends State<ReviewHome> {
         assessments = nextReviews;
         samples = nextSamples;
         settings = nextSettings;
+        _workIndex = work;
+        objects = shared;
         goals = nextGoals;
         _loading = false;
         _error = null;
@@ -93,7 +105,8 @@ class _ReviewHomeState extends State<ReviewHome> {
   @override
   Widget build(BuildContext context) {
     final tomorrow = DateTime(day.year, day.month, day.day + 1);
-    final totals = reviewTotals(day, tomorrow, logs, assessments, tasks);
+    final totals = reviewTotals(day, tomorrow, logs, assessments, tasks,
+        workIndex: _workIndex);
     final reviews = {for (final a in assessments) a.logId: a};
     final todaysLogs = logs.where((l) =>
         l.start.isBefore(tomorrow) && (l.latestEnd ?? l.end).isAfter(day));
@@ -106,8 +119,11 @@ class _ReviewHomeState extends State<ReviewHome> {
             (block.latestEnd ?? block.end).isAfter(day))
         .toList()
       ..sort((a, b) => a.start.compareTo(b.start));
-    final exactPlanned = planned
-        .where((block) => block.latestStart == null && block.latestEnd == null);
+    final exactPlanned = planned.where((block) =>
+        (block.latestStart == null ||
+            block.start.isAtSameMomentAs(block.latestStart!)) &&
+        (block.latestEnd == null ||
+            block.end.isAtSameMomentAs(block.latestEnd!)));
     var plannedUnion = Duration.zero;
     var plannedActivity = Duration.zero;
     var covered = day;
@@ -122,13 +138,14 @@ class _ReviewHomeState extends State<ReviewHome> {
       }
     }
     final byActivity = <String, Duration>{};
-    for (final log in todaysLogs
-        .where((log) => log.latestStart == null && log.latestEnd == null)) {
-      final name = tasks
-              .where((task) => task.id == log.taskId)
-              .map((task) => task.title)
-              .firstOrNull ??
-          log.title;
+    for (final log in todaysLogs.where((log) =>
+        (log.latestStart == null ||
+            log.start.isAtSameMomentAs(log.latestStart!)) &&
+        (log.latestEnd == null || log.end.isAtSameMomentAs(log.latestEnd!)))) {
+      final name =
+          objects[log.taskId ?? log.definitionId]?.display(log.title) ??
+              tasks.where((task) => task.id == log.taskId).firstOrNull?.title ??
+              log.title;
       byActivity.update(
           name,
           (value) =>
@@ -182,6 +199,13 @@ class _ReviewHomeState extends State<ReviewHome> {
                                       .headlineMedium),
                               Text(
                                   'Activity duration with overlap: ${_duration(totals.activityTime)}'),
+                              if (_workIndex != null) ...[
+                                const SizedBox(height: 10),
+                                Text(
+                                    'Work · calendar day: ${_duration(totals.work)}'),
+                                const Text(
+                                    'Overlapping Work counts once. Only finished activities with exact times count.'),
+                              ],
                               const SizedBox(height: 10),
                               Text(
                                   'Planned elapsed: ${_duration(plannedUnion)} · Observed elapsed: ${_duration(totals.elapsed)}'),
@@ -190,6 +214,9 @@ class _ReviewHomeState extends State<ReviewHome> {
                               if (planned.length != exactPlanned.length)
                                 Text(
                                     '${planned.length - exactPlanned.length} flexible blocks excluded from exact planned totals.'),
+                              Text('Schedule adherence',
+                                  style:
+                                      Theme.of(context).textTheme.titleMedium),
                               for (final entry in totals.byAdherence.entries)
                                 ListTile(
                                     dense: true,
@@ -234,8 +261,11 @@ class _ReviewHomeState extends State<ReviewHome> {
                 for (final log in todaysLogs)
                   Card(
                       child: ListTile(
-                          title: Text(log.title),
+                          title: Text(objects[log.taskId ?? log.definitionId]
+                                  ?.display(log.title) ??
+                              log.title),
                           subtitle: Text(
+                              '${objects[log.taskId ?? log.definitionId]?.work ?? "Work unclassified"}\n'
                               '${_clock(log.start)} – ${_clock(log.end)}\n'
                               '${reviews[log.id]?.override?.name ?? reviews[log.id]?.segments.map((s) => s.adherence.name).toSet().join(' / ') ?? 'Pending'}'),
                           trailing: reviews[log.id]?.needsReview == true
@@ -248,6 +278,7 @@ class _ReviewHomeState extends State<ReviewHome> {
   }
 
   Future<void> _reviewAssessment(PilotLog log, LogAssessment review) async {
+    final object = objects[log.taskId ?? log.definitionId];
     final reason = TextEditingController(text: review.reason);
     var override = review.override;
     final goalOverrides = {...review.goalOverrides};
@@ -262,8 +293,9 @@ class _ReviewHomeState extends State<ReviewHome> {
         blocks.where((block) => intendedIds.contains(block.id)).toList();
     PilotTask? taskFor(String id) =>
         tasks.where((task) => task.id == id).firstOrNull;
-    String intendedName(PilotBlock block) =>
-        taskFor(block.taskId)?.title ?? 'Unavailable planned task';
+    String intendedName(PilotBlock block) => block.id.startsWith('plan:')
+        ? block.contextLabel
+        : taskFor(block.taskId)?.title ?? 'Unavailable planned task';
     Future<void> saveReview() async {
       if ((override != null ||
               goalOverrides.containsValue(Contribution.regression)) &&
@@ -281,8 +313,25 @@ class _ReviewHomeState extends State<ReviewHome> {
     bool revise = false;
     bool saved = false;
     await _dialog(
-        'Review ${log.title}',
+        'Review ${object?.display(log.title) ?? log.title}',
         (update) => [
+              if (object != null) ...[
+                Text('${object.kind} · ${object.work}'),
+                if (object.steps.isNotEmpty)
+                  ExpansionTile(title: const Text('Usual steps'), children: [
+                    for (final step in object.steps) ListTile(title: Text(step))
+                  ]),
+              ],
+              if (log.performedSteps.isNotEmpty)
+                ExpansionTile(title: const Text('Steps performed'), children: [
+                  for (final step in log.performedSteps)
+                    ListTile(title: Text(step))
+                ]),
+              if (review.override != null)
+                Text('Saved adherence: ${review.override!.name}',
+                    style: Theme.of(context).textTheme.titleMedium),
+              if (review.override != null || override != null)
+                const Text('Original assessment'),
               for (final s in review.segments)
                 ListTile(
                     title: Text(
@@ -315,12 +364,13 @@ class _ReviewHomeState extends State<ReviewHome> {
                                           revise = false;
                                         }),
                                     child: const Text('Resume this task')),
-                              OutlinedButton(
-                                  onPressed: () => update(() {
-                                        actionBlock = block;
-                                        revise = true;
-                                      }),
-                                  child: const Text('Revise schedule')),
+                              if (!block.id.startsWith('plan:'))
+                                OutlinedButton(
+                                    onPressed: () => update(() {
+                                          actionBlock = block;
+                                          revise = true;
+                                        }),
+                                    child: const Text('Revise schedule')),
                             ]),
                           ],
                         ))),
@@ -328,6 +378,7 @@ class _ReviewHomeState extends State<ReviewHome> {
                 Text(
                     'On Save: ${revise ? 'revise' : 'resume'} ${intendedName(actionBlock!)}'),
               DropdownButtonFormField<Adherence?>(
+                  isExpanded: true,
                   value: override,
                   decoration:
                       const InputDecoration(labelText: 'Correct adherence'),
@@ -347,6 +398,7 @@ class _ReviewHomeState extends State<ReviewHome> {
               const Text('Goal contribution'),
               for (final goal in goals.where((g) => effects.containsKey(g.id)))
                 DropdownButtonFormField<Contribution>(
+                    isExpanded: true,
                     value: goalOverrides[goal.id] ?? effects[goal.id],
                     decoration: InputDecoration(labelText: goal.title),
                     items: Contribution.values
@@ -371,6 +423,11 @@ class _ReviewHomeState extends State<ReviewHome> {
   }
 
   Future<void> _reviseBlock(PilotBlock block) async {
+    if (block.id.startsWith('plan:')) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Use Build day in Calendar to revise this block.')));
+      return;
+    }
     try {
       final zone = block.zoneId;
       DateTime civil = block.start.toLocal();
@@ -475,6 +532,7 @@ class _ReviewHomeState extends State<ReviewHome> {
         'Review and break settings',
         (update) => [
               DropdownButtonFormField<DeviationMode>(
+                  isExpanded: true,
                   value: mode,
                   decoration:
                       const InputDecoration(labelText: 'Deviation prompts'),

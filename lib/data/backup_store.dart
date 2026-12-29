@@ -6,6 +6,7 @@ import '../domain/alarm_settings.dart';
 import '../domain/calendar_time.dart';
 import '../domain/pilot_store.dart';
 import '../domain/planning.dart';
+import '../domain/day_plan.dart';
 import '../domain/review.dart';
 import '../domain/templates.dart';
 import '../domain/tracking.dart';
@@ -150,7 +151,7 @@ class BackupStore {
       DatabaseExecutor tx, _Backup backup) async {
     final current = await _version(tx);
     if (backup.version == 5 &&
-        (current == 6 || current == 7 || current == 8) &&
+        current >= 6 &&
         backup.tables.containsKey('blocks')) {
       for (final row in backup.tables['blocks']!) {
         row.putIfAbsent('contextLabel', () => 'Work');
@@ -161,15 +162,14 @@ class BackupStore {
       }
     } else if (backup.version != current &&
         !(backup.version == 6 && current == 7) &&
-        !(current == 8 && (backup.version == 6 || backup.version == 7))) {
+        !(current >= 8 && backup.version >= 6 && backup.version < current)) {
       throw const FormatException(
           'Backup schema differs from this version of the app.');
     }
-    if ((current == 7 || current == 8) &&
-        (backup.version == 5 || backup.version == 6)) {
+    if (current >= 7 && (backup.version == 5 || backup.version == 6)) {
       backup.tables.putIfAbsent('appearance_preferences', () => []);
     }
-    if (current == 8 && backup.version >= 5 && backup.version < 8) {
+    if (current >= 8 && backup.version >= 5 && backup.version < 8) {
       for (final row in backup.tables['logs'] ?? <Row>[]) {
         row.putIfAbsent('definitionId', () => null);
       }
@@ -185,11 +185,24 @@ class BackupStore {
         backup.tables.putIfAbsent(name, () => []);
       }
     }
+    if (current >= 9 && backup.version >= 5 && backup.version < 9) {
+      backup.tables.putIfAbsent('day_plans', () => []);
+      backup.tables.putIfAbsent('work_rules', () => []);
+    }
+    if (current >= 10 && backup.version >= 5 && backup.version < 10) {
+      for (final name in ['logs', 'current_activities']) {
+        for (final row in backup.tables[name] ?? <Row>[]) {
+          row.putIfAbsent('performedSteps', () => null);
+          row.putIfAbsent('customTitle', () => null);
+        }
+      }
+    }
     final schema = await _schema(tx);
     if (backup.tables.length != schema.length ||
         !schema.keys.every(backup.tables.containsKey)) {
       throw const FormatException('Backup does not match the app tables.');
     }
+    final plans = <DayPlan>[];
     for (final entry in schema.entries) {
       final columns = entry.value;
       for (final row in backup.tables[entry.key]!) {
@@ -210,7 +223,8 @@ class BackupStore {
             throw FormatException('Invalid data type in ${entry.key}.');
           }
         }
-        _validateRecord(entry.key, row);
+        final plan = _validateRecord(entry.key, row);
+        if (plan != null) plans.add(plan);
       }
     }
     final definitions = backup.tables['work_definitions'];
@@ -229,6 +243,30 @@ class BackupStore {
           taskId != null && !taskIds.contains(taskId) ||
           definitionId != null && !definitionIds.contains(definitionId)) {
         throw const FormatException('Invalid recorded activity reference.');
+      }
+    }
+    final ids = {...taskIds, ...definitionIds};
+    final rules = <Object?>{};
+    for (final row in backup.tables['work_rules'] ?? <Row>[]) {
+      if (!ids.contains(row['id']) || !rules.add(row['id'])) {
+        throw const FormatException('Unknown or duplicate Work rule.');
+      }
+    }
+    final savedPlans = <String>{};
+    final dates = <String>{};
+    for (final plan in plans) {
+      if (!savedPlans.add(plan.id)) {
+        throw const FormatException('Duplicate plan identity.');
+      }
+      if (plan.date != null && !dates.add(dateKey(plan.date!))) {
+        throw const FormatException('Duplicate scheduled day.');
+      }
+      for (final block in plan.blocks) {
+        for (final item in block.items) {
+          if (item.selected != null && !ids.contains(item.selected)) {
+            throw const FormatException('Unknown object in saved day.');
+          }
+        }
       }
     }
     if ((backup.tables['current_activities'] ?? <Row>[])
@@ -318,7 +356,7 @@ class BackupStore {
     );
   }
 
-  void _validateRecord(String table, Row row) {
+  DayPlan? _validateRecord(String table, Row row) {
     try {
       switch (table) {
         case 'tasks':
@@ -359,7 +397,10 @@ class BackupStore {
           PilotReminder.fromRow(row);
           break;
         case 'work_definitions':
-          WorkDefinition.fromRow(_payload(row));
+          final definition = WorkDefinition.fromRow(_payload(row));
+          if (definition.id != row['id']) {
+            throw const FormatException('Mismatched work object identity.');
+          }
           break;
         case 'goals':
           Goal.fromRow(_payload(row));
@@ -370,11 +411,42 @@ class BackupStore {
         case 'focus_lists':
           FocusList.fromRow(_payload(row));
           break;
+        case 'day_plans':
+          final payload = _payload(row);
+          final plan = DayPlan.fromRow(payload);
+          // DateTime.parse normalizes impossible dates, silently moving blocks.
+          if (plan.id != row['id'] ||
+              !payload.containsKey('date') ||
+              plan.date?.toIso8601String() != payload['date']) {
+            throw const FormatException('Mismatched day identity or date.');
+          }
+          plan.validate();
+          return plan;
+        case 'work_rules':
+          WorkRule.values.byName(row['rule'] as String);
+          break;
         case 'routine_templates':
-          RoutineTemplate.fromRow(_payload(row));
+          final template = RoutineTemplate.fromRow(_payload(row));
+          final slots = <String>{};
+          if (template.id != row['id'] ||
+              template.capacityMinutes <= 0 ||
+              template.anchorMinute < 0 ||
+              template.anchorMinute >= 1440 ||
+              template.slots.isEmpty ||
+              template.slots.any((s) =>
+                  !slots.add(s.id) ||
+                  s.minutes <= 0 ||
+                  s.relativeMinutes < 0 ||
+                  (s.fixedMinute != null &&
+                      (s.fixedMinute! < 0 || s.fixedMinute! >= 1440)))) {
+            throw const FormatException('Invalid routine template.');
+          }
           break;
         case 'repeat_rules':
           final rule = RepeatRule.fromRow(_payload(row));
+          if (rule.id != row['id']) {
+            throw const FormatException('Mismatched repeat rule identity.');
+          }
           rule.expand(rule.startDay, rule.startDay);
           break;
         case 'review_settings':
@@ -410,6 +482,7 @@ class BackupStore {
     } catch (_) {
       throw FormatException('Invalid record contents in $table.');
     }
+    return null;
   }
 
   /// Parent tables are imported first, then children. Reverse for replacement.

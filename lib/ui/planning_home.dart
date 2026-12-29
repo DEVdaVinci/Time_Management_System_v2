@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../data/planning_store.dart';
+import '../data/sqlite_pilot_store.dart';
+import 'shared_object.dart';
 import '../data/template_store.dart';
 import '../data/organization_store.dart';
 import 'object_selector.dart';
@@ -208,7 +210,9 @@ class _PlanningHomeState extends State<PlanningHome> {
                           trailing: const Icon(Icons.chevron_right))),
               ]),
               _section('Activities & actions', () => _editDefinition(), [
-                if (definitions.any((definition) => !definition.archived))
+                if (definitions.any((definition) =>
+                    !definition.archived &&
+                    definition.kind != WorkKind.undefined))
                   OutlinedButton.icon(
                       onPressed: () => _instantiate(),
                       icon: const Icon(Icons.playlist_add),
@@ -220,10 +224,19 @@ class _PlanningHomeState extends State<PlanningHome> {
                           subtitle: Text(
                               '${definition.kind.name} · ${definition.components.length} steps'
                               '${definition.archived ? ' · archived' : ''}'),
-                          onTap: () => _editDefinition(definition),
+                          onTap: definition.kind == WorkKind.undefined
+                              ? () => _shared(definition)
+                              : () => _editDefinition(definition),
+                          leading: widget.pilot is SQLitePilotStore
+                              ? IconButton(
+                                  tooltip: 'Edit shared definition',
+                                  onPressed: () => _shared(definition),
+                                  icon: const Icon(Icons.link))
+                              : null,
                           trailing: IconButton(
                               tooltip: 'Create task from definition',
-                              onPressed: definition.archived
+                              onPressed: definition.archived ||
+                                      definition.kind == WorkKind.undefined
                                   ? null
                                   : () => _instantiate(definition),
                               icon: const Icon(Icons.playlist_add)))),
@@ -323,6 +336,7 @@ class _PlanningHomeState extends State<PlanningHome> {
             value: kind,
             decoration: const InputDecoration(labelText: 'Kind'),
             items: WorkKind.values
+                .where((k) => k != WorkKind.undefined || kind == k)
                 .map((k) => DropdownMenuItem(value: k, child: Text(k.name)))
                 .toList(),
             onChanged: initialKind != null || original != null
@@ -367,6 +381,7 @@ class _PlanningHomeState extends State<PlanningHome> {
                 final chosen = await _selectDefinitions(
                     options: definitions.where((d) =>
                         !d.archived &&
+                        d.kind != WorkKind.undefined &&
                         d.id != id &&
                         !components.any((c) => c.childId == d.id)),
                     kinds: {
@@ -388,6 +403,7 @@ class _PlanningHomeState extends State<PlanningHome> {
               definitions
                   .where((d) =>
                       !d.archived &&
+                      d.kind != WorkKind.undefined &&
                       d.id != original?.id &&
                       (kind == WorkKind.activity || d.kind == WorkKind.action))
                   .map((d) => (d.id, d.title))
@@ -442,6 +458,7 @@ class _PlanningHomeState extends State<PlanningHome> {
             title: title.text.trim(),
             description: description.text.trim(),
             kind: kind,
+            standalone: original?.standalone ?? false,
             archived: archived,
             components: components,
             alternatives: alternatives);
@@ -456,6 +473,13 @@ class _PlanningHomeState extends State<PlanningHome> {
     title.dispose();
     description.dispose();
     return result;
+  }
+
+  Future<void> _shared(WorkDefinition item) async {
+    final source = widget.pilot;
+    if (source is! SQLitePilotStore) return;
+    final o = (await sharedObjects(source))[item.id];
+    if (mounted && o != null) await editShared(context, source, o);
   }
 
   String _definitionName(String id) =>
@@ -501,7 +525,8 @@ class _PlanningHomeState extends State<PlanningHome> {
                 OutlinedButton(
                     onPressed: () async {
                       final chosen = await _selectDefinitions(
-                          options: definitions.where((d) => !d.archived),
+                          options: definitions.where((d) =>
+                              !d.archived && d.kind != WorkKind.undefined),
                           kinds: {
                             OrganizationKind.action,
                             OrganizationKind.activity
@@ -526,8 +551,11 @@ class _PlanningHomeState extends State<PlanningHome> {
                         : selectedRoots.map(_definitionName).join(', ')))
               else
                 _choices(
-                    definitions.where((item) => !item.archived).map((item) =>
-                        (item.id, '${item.title} · ${item.kind.name}')),
+                    definitions
+                        .where((item) =>
+                            !item.archived && item.kind != WorkKind.undefined)
+                        .map((item) =>
+                            (item.id, '${item.title} · ${item.kind.name}')),
                     selectedRoots,
                     update),
               for (final slot in needed())

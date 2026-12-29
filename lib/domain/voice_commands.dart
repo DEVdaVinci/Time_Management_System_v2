@@ -7,11 +7,13 @@ import 'calendar_time.dart';
 class VoiceCommands {
   VoiceCommands(this.store,
       {DateTime Function()? clock,
+      this.requestBreak,
       this.alarmSettings,
       this.hasDeviation,
       this.zoneId})
       : clock = clock ?? DateTime.now;
   final PilotStore store;
+  final Future<bool> Function(int minutes)? requestBreak;
   final DateTime Function() clock;
   final AlarmSettingsStore? alarmSettings;
   final Future<bool> Function()? hasDeviation;
@@ -460,6 +462,14 @@ class VoiceCommands {
         return _ask('duration', 'How many minutes (1–1440)?');
       }
       if (operation == 'break') {
+        final request = requestBreak;
+        if (request != null) {
+          final started = await request(minutes);
+          cancel();
+          return started
+              ? 'Started a $minutes-minute break.'
+              : 'Break canceled.';
+        }
         final open = (await store.sessions())
             .where((s) => s.endedAt == null)
             .firstOrNull;
@@ -582,7 +592,7 @@ class VoiceCommands {
         ? 'No matching scheduled tasks.'
         : selected
             .map((b) =>
-                '${tasks[b.taskId] ?? 'Task'} at ${b.start.hour}:${b.start.minute.toString().padLeft(2, '0')}')
+                '${b.id.startsWith('plan:') ? b.contextLabel : tasks[b.taskId] ?? 'Task'} at ${b.start.hour}:${b.start.minute.toString().padLeft(2, '0')}')
             .join('. ');
   }
 }
