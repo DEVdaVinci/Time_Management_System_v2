@@ -3,13 +3,17 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../domain/pilot_store.dart';
 import '../domain/planning.dart';
+import 'organization_store.dart';
 
 /// Shares the pilot database. The caller owns opening, upgrades and closing.
 class PlanningStore {
-  PlanningStore.on(this._db);
+  PlanningStore.on(this._db, {this.onRename});
+  final Future<void> Function(DatabaseExecutor, String, String, String)?
+      onRename;
   final Database _db;
   final _updates = StreamController<void>.broadcast();
   Stream<void> get changes => _updates.stream;
+  void notifyChange() => _updates.add(null);
   Future<void> close() => _updates.close();
 
   static Future<void> createSchema(DatabaseExecutor db) async {
@@ -77,11 +81,58 @@ class PlanningStore {
   Future<List<FocusList>> focusLists() =>
       _list(_db, 'focus_lists', FocusList.fromRow);
 
+  /// An undefined object can become an activity, action or task through the
+  /// shared editor, or an activity/action through the planning editor.
+  static Future<void> promoteLinks(
+      DatabaseExecutor db, WorkDefinition? original, String kind) async {
+    if (original?.kind != WorkKind.undefined ||
+        kind == 'undefined' ||
+        kind == 'activity') return;
+    final id = original!.id;
+    await OrganizationStore.promoteAssignment(
+        db, id, OrganizationKind.values.byName(kind));
+    for (final record in await db.query('focus_lists')) {
+      final list = FocusList.fromRow(
+          (jsonDecode(record['payload'] as String) as Map)
+              .cast<String, Object?>());
+      if (!list.items
+          .any((rule) => rule.kind == FocusKind.activity && rule.ref == id)) {
+        continue;
+      }
+      final updated = FocusList(
+          id: list.id,
+          title: list.title,
+          start: list.start,
+          end: list.end,
+          items: [
+            for (final rule in list.items)
+              if (rule.kind == FocusKind.activity && rule.ref == id)
+                FocusRule(
+                    kind: FocusKind.values.byName(kind),
+                    ref: id,
+                    include: rule.include)
+              else
+                rule
+          ]);
+      await db.update('focus_lists', {'payload': jsonEncode(updated.toRow())},
+          where: 'id=?', whereArgs: [list.id]);
+    }
+  }
+
   Future<void> saveDefinition(WorkDefinition item) => _write((db) async {
         final others =
             await _list(db, 'work_definitions', WorkDefinition.fromRow);
+        final prior = others.where((d) => d.id == item.id).firstOrNull;
+        if (prior == null &&
+            (await db.query('tasks',
+                    columns: ['id'], where: 'id=?', whereArgs: [item.id]))
+                .isNotEmpty) {
+          throw StateError('This object is already a task. Reopen it to edit.');
+        }
         WorkGraph([...others.where((x) => x.id != item.id), item]).validate();
+        await onRename?.call(db, 'definitionId', item.id, item.title);
         await _save(db, 'work_definitions', item.toRow());
+        await promoteLinks(db, prior, item.kind.name);
       });
 
   Future<void> saveGoal(Goal item) => _write((db) async {
@@ -167,7 +218,8 @@ class PlanningStore {
             FocusKind.task => tasks.contains(rule.ref),
             FocusKind.action => definitions[rule.ref]?.kind == WorkKind.action,
             FocusKind.activity =>
-              definitions[rule.ref]?.kind == WorkKind.activity,
+              definitions[rule.ref]?.kind == WorkKind.activity ||
+                  definitions[rule.ref]?.kind == WorkKind.undefined,
             _ => true,
           };
           if (!known) throw ArgumentError('Unknown focus item.');

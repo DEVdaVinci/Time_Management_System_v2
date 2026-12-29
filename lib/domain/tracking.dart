@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'pilot_store.dart';
 
 /// An ongoing action, independent of the legacy single active work/break session.
@@ -9,7 +11,11 @@ class CurrentActivity {
       this.taskId,
       this.definitionId,
       this.context = 'active',
+      this.performedSteps = const [],
+      this.customTitle,
       this.notes = ''});
+  final List<String> performedSteps;
+  final bool? customTitle;
   final String id, title, context, notes;
   final String? taskId, definitionId;
   final DateTime startedAt;
@@ -21,6 +27,13 @@ class CurrentActivity {
         'taskId': taskId,
         'definitionId': definitionId,
         'context': context,
+        'performedSteps':
+            performedSteps.isEmpty ? null : jsonEncode(performedSteps),
+        'customTitle': customTitle == null
+            ? null
+            : customTitle!
+                ? 1
+                : 0,
         'notes': notes
       };
   factory CurrentActivity.fromRow(Row r) => CurrentActivity(
@@ -30,6 +43,8 @@ class CurrentActivity {
       taskId: r['taskId'] as String?,
       definitionId: r['definitionId'] as String?,
       context: r['context'] as String,
+      performedSteps: readPerformedSteps(r),
+      customTitle: readCustomTitle(r),
       notes: r['notes'] as String);
 }
 

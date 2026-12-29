@@ -4,6 +4,7 @@ import 'package:sqflite/sqflite.dart';
 import '../domain/pilot_store.dart';
 import '../domain/review.dart';
 import 'planning_store.dart';
+import 'organization_store.dart';
 
 class ReviewStore {
   ReviewStore.on(this._db);
@@ -59,6 +60,44 @@ class ReviewStore {
     _updates.add(null);
   }
 
+  /// A shared rename or promotion preserves the identity of each occurrence.
+  /// Rekey only the active revision, leaving prior corrections independent.
+  /// The caller owns the shared edit transaction.
+  static Future<void> updateSharedOccurrences(DatabaseExecutor db, Row fields,
+      {required String where, required List<Object?> whereArgs}) async {
+    final reviewed = await db.rawQuery(
+        'SELECT l.*,a.fingerprint AS revision,a.payload AS assessment '
+        'FROM logs l JOIN log_assessments a ON a.logId=l.id '
+        'WHERE $where',
+        whereArgs);
+    final batch = db.batch();
+    for (final row in reviewed) {
+      final before = PilotLog.fromRow(row);
+      if (row['revision'] != jsonEncode(before.toRow())) continue;
+      final after = PilotLog.fromRow({...row, ...fields});
+      final revision = jsonEncode(after.toRow());
+      if (revision == row['revision']) continue;
+      final payload = (jsonDecode(row['assessment'] as String) as Map)
+          .cast<String, Object?>()
+        ..['fingerprint'] = revision;
+      batch.delete('log_assessments',
+          where: 'logId=? AND fingerprint=?',
+          whereArgs: [before.id, row['revision']]);
+      batch.insert(
+          'log_assessments',
+          {
+            'logId': before.id,
+            'fingerprint': revision,
+            'payload': jsonEncode(payload)
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    if (reviewed.isNotEmpty) await batch.commit(noResult: true);
+    for (final table in ['logs', 'current_activities']) {
+      await db.update(table, fields, where: where, whereArgs: whereArgs);
+    }
+  }
+
   /// Fingerprint contains the record itself, preserving assessments across later plan edits.
   /// A genuine log correction gets a new assessment and can be reviewed independently.
   Future<List<LogAssessment>> refreshAssessments(
@@ -79,6 +118,10 @@ class ReviewStore {
     final goals = await planning.goals(),
         definitions = await planning.definitions(),
         focusLists = await planning.focusLists();
+    final organization = blocks.any(
+            (b) => b.id.startsWith('plan:') && b.allowedCategories.isNotEmpty)
+        ? await OrganizationStore.on(_db).snapshot()
+        : null;
     final config = await settings();
     final result = <LogAssessment>[];
     await _db.transaction((txn) async {
@@ -117,6 +160,7 @@ class ReviewStore {
                 goals: goals,
                 definitions: definitions,
                 focusLists: focusLists,
+                organization: organization,
                 settings: config));
         additions.insert('log_assessments', {
           'logId': log.id,

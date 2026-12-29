@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../domain/pilot_store.dart' hide Row;
 import '../domain/voice_commands.dart';
+import '../data/sqlite_pilot_store.dart';
+import '../ui/activity_log_editor.dart';
 import '../data/alarm_settings_store.dart';
 import '../data/voice_preferences_store.dart';
 import 'device.dart';
@@ -30,7 +32,27 @@ class VoicePanel extends StatefulWidget {
 
 class _VoicePanelState extends State<VoicePanel> {
   final controller = TextEditingController();
+  Future<bool> _startBreak(int minutes) async {
+    final pilot = widget.store;
+    if (pilot is! SQLitePilotStore || !mounted) return false;
+    final active = await pilot.tracking.currentActivities();
+    if (!mounted) return false;
+    final selected = await chooseEndings(context, pilot.tracking, active,
+        title: 'Start break', showTime: false);
+    if (selected == null || !mounted) return false;
+    final at = DateTime.now();
+    await pilot.startSession(
+        PilotSession(
+            id: newId(),
+            startedAt: at,
+            mode: 'break',
+            plannedEnd: at.add(Duration(minutes: minutes))),
+        endIds: selected.ids);
+    return true;
+  }
+
   late final commands = VoiceCommands(widget.store,
+      requestBreak: widget.store is SQLitePilotStore ? _startBreak : null,
       alarmSettings: widget.alarmSettings,
       hasDeviation: widget.hasDeviation,
       zoneId: widget.zoneId);

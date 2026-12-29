@@ -183,6 +183,26 @@ class PilotBlock {
       zoneId: r['zoneId'] as String?);
 }
 
+// Recorded step titles belong to a single occurrence. Never resolve them
+// through the current task or activity definition when reading history.
+List<String> readPerformedSteps(Row row) {
+  final encoded = row['performedSteps'];
+  if (encoded == null) return const [];
+  final steps = jsonDecode(encoded as String);
+  if (steps is! List ||
+      steps.any((step) => step is! String || step.trim().isEmpty)) {
+    throw const FormatException('Invalid performed steps.');
+  }
+  return List<String>.unmodifiable(steps);
+}
+
+bool? readCustomTitle(Row row) => switch (row['customTitle']) {
+      null => null,
+      0 => false,
+      1 => true,
+      _ => throw const FormatException('Invalid log title flag.')
+    };
+
 class PilotLog {
   const PilotLog(
       {required this.id,
@@ -196,7 +216,11 @@ class PilotLog {
       this.latestStart,
       this.latestEnd,
       this.fixedDurationSeconds,
+      this.performedSteps = const [],
+      this.customTitle,
       this.sessionId});
+  final List<String> performedSteps;
+  final bool? customTitle;
   final String id, title, notes, context;
   final String? taskId, definitionId, sessionId;
   final DateTime start, end;
@@ -215,7 +239,11 @@ class PilotLog {
         'latestStart': maybeStamp(latestStart),
         'latestEnd': maybeStamp(latestEnd),
         'fixedDurationSeconds': fixedDurationSeconds,
-        'sessionId': sessionId
+        'sessionId': sessionId,
+        // Omit absent fields to retain pre-upgrade review fingerprints.
+        if (performedSteps.isNotEmpty)
+          'performedSteps': jsonEncode(performedSteps),
+        if (customTitle != null) 'customTitle': customTitle! ? 1 : 0,
       };
   factory PilotLog.fromRow(Row r) => PilotLog(
       id: r['id'] as String,
@@ -229,6 +257,8 @@ class PilotLog {
       latestStart: maybeTime(r['latestStart']),
       latestEnd: maybeTime(r['latestEnd']),
       fixedDurationSeconds: r['fixedDurationSeconds'] as int?,
+      performedSteps: readPerformedSteps(r),
+      customTitle: readCustomTitle(r),
       sessionId: r['sessionId'] as String?);
 }
 

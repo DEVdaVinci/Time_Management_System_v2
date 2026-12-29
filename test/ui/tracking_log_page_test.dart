@@ -7,6 +7,7 @@ import 'package:time_management_system/domain/tracking.dart';
 import 'package:time_management_system/ui/activity_log_editor.dart';
 import 'package:time_management_system/ui/log_time_field.dart';
 import 'package:time_management_system/ui/tracking_log_page.dart';
+import 'package:time_management_system/ui/day_builder.dart';
 
 Future<void> _settle(WidgetTester tester) async {
   for (var i = 0; i < 5; i++) {
@@ -52,6 +53,66 @@ Future<void> _show(WidgetTester tester, SQLitePilotStore store,
 }
 
 void main() {
+  testWidgets('build, preview and apply an independent day on a phone screen',
+      (tester) async {
+    final store = await _open(tester);
+    try {
+      await tester.runAsync(
+          () => store.saveTask(const PilotTask(id: 'eat', title: 'Breakfast')));
+      final options = (await tester.runAsync(() => PlanChoices.load(store)))!;
+      await tester.pumpWidget(
+          MaterialApp(home: DayBuilder(store, DateTime(2026, 12, 3), options)));
+      await _tap(tester, find.text('Add block'));
+      await tester.enterText(_field('Block name'), 'Morning');
+      await _tap(tester, find.text('Add group'));
+      await _tap(tester, find.text('Add items'));
+      await _tap(tester, find.text('Breakfast'));
+      await _tap(tester, find.text('Add (1)'));
+      await _tap(tester, find.text('Done'));
+      await _tap(tester, find.text('Preview day'));
+      await _tap(tester, find.text('Apply day'));
+      final result = (await tester.runAsync(store.dayPlans))!.single;
+      expect(result.blocks.single.name, 'Morning');
+      expect(result.blocks.single.items.single.selected, 'eat');
+    } finally {
+      await _close(tester, store);
+    }
+  });
+
+  testWidgets('choosing an earlier start keeps every overlapping timer alive',
+      (tester) async {
+    final store = await _open(tester);
+    try {
+      final now = DateTime.now().subtract(const Duration(minutes: 40));
+      final a = CurrentActivity(id: 'a', title: 'One', startedAt: now);
+      final b = CurrentActivity(
+          id: 'b',
+          title: 'Two',
+          startedAt: now.add(const Duration(minutes: 10)));
+      await tester.runAsync(() async {
+        await store.tracking.startActivities([a]);
+        await store.tracking.startActivities([b]);
+      });
+      await _show(tester, store, (_, __) async => const [LogSubject('New')]);
+      await _tap(tester, find.text('Start activity'));
+      await _tap(tester, find.textContaining('Earliest activity'));
+      expect(find.byIcon(Icons.close), findsNothing);
+      await _tap(tester, find.widgetWithText(FilledButton, 'Start'));
+      final current =
+          (await tester.runAsync(store.tracking.currentActivities))!;
+      expect(current, hasLength(3));
+      expect(
+          current
+              .singleWhere((e) => e.title == 'New')
+              .startedAt
+              .millisecondsSinceEpoch,
+          now.millisecondsSinceEpoch);
+      expect(await tester.runAsync(store.logs), isEmpty);
+    } finally {
+      await _close(tester, store);
+    }
+  });
+
   testWidgets('starts concurrent activities, ends selection, and links capture',
       (tester) async {
     final store = await _open(tester);
@@ -63,6 +124,7 @@ void main() {
       var next = const [LogSubject('Focus', taskId: 'focus')];
       await _show(tester, store, (_, __) async => next);
       await _tap(tester, find.text('Start activity'));
+      await _tap(tester, find.widgetWithText(FilledButton, 'Start'));
       expect(
           (await tester.runAsync(store.tracking.currentActivities))!
               .single
@@ -70,13 +132,11 @@ void main() {
           'focus');
       await _tap(tester, find.text('Quick capture'));
       await tester.enterText(_field('What are you doing?'), 'Unsorted');
-      await _tap(tester, find.text('Start'));
+      await _tap(tester, find.widgetWithText(FilledButton, 'Start'));
       expect(find.text('Which current activities are ending?'), findsOneWidget);
-      expect(
-          tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-          isTrue);
+      expect(find.byIcon(Icons.close), findsOneWidget);
       await _tap(tester, find.text('Continue all'));
-      await _tap(tester, find.text('Start'));
+      await _tap(tester, find.widgetWithText(FilledButton, 'Start'));
       final concurrent =
           (await tester.runAsync(store.tracking.currentActivities))!;
       expect(concurrent.map((item) => item.title),
@@ -85,6 +145,9 @@ void main() {
           concurrent.singleWhere((item) => item.title == 'Unsorted');
       next = const [LogSubject('Linked', taskId: 'linked')];
       await _tap(tester, find.text('Unsorted'));
+      expect(find.text('Edit activity'), findsOneWidget);
+      await _tap(tester, find.byIcon(Icons.link));
+      await _tap(tester, find.text('Save'));
       final linked = (await tester.runAsync(store.tracking.currentActivities))!
           .singleWhere((item) => item.id == provisional.id);
       expect(linked.taskId, 'linked');
@@ -92,8 +155,10 @@ void main() {
       final focusRow = find
           .ancestor(of: find.text('Focus'), matching: find.byType(Row))
           .first;
-      await _tap(tester,
-          find.descendant(of: focusRow, matching: find.byType(Checkbox)));
+      await _tap(
+          tester,
+          find.descendant(
+              of: focusRow, matching: find.byIcon(Icons.circle_outlined)));
       await _tap(tester, find.text('End selected'));
       expect(
           (await tester.runAsync(store.tracking.currentActivities))!.single.id,
